@@ -246,6 +246,7 @@ library
         , Streamly.Coreutils.Id
   other-modules:
       Streamly.Coreutils
+    , Streamly.Coreutils.Chown
     , Streamly.Coreutils.Common
     , Streamly.Coreutils.Error
     , Streamly.Coreutils.FileTest.Common
