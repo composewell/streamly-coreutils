@@ -221,23 +221,28 @@ import Streamly.Coreutils.FileTest (isDir, pathExists, test, testl)
 -- Options
 -------------------------------------------------------------------------------
 
--- | The order in which the pending directories are read.
+-- | The order in which a directory tree is traversed.
 data Traversal =
       DepthFirst
-      -- ^ Depth first: the directory found last is read next. Keeps the
-      -- directories on the current path open, unless 'batched'; a very deep
-      -- tree can exceed the open file limit.
+      -- ^ Depth first: all the directories under a directory are read
+      -- before the next directory at the same depth. Keeps the
+      -- directories on the current path open, unless 'batched'; a very
+      -- deep tree can exceed the open file limit.
     | BreadthFirst
-      -- ^ Breadth first: the directory found first is read next.
+      -- ^ Breadth first: all the directories at one depth are read before
+      -- any directory at the next depth. With 'parallel', the directories
+      -- found so far are read in turn, one entry from each at a time, so
+      -- directories at different depths are read concurrently.
 
--- | Options for the find functions. Modify the defaults with 'traversal',
--- 'batched', 'reverseSiblings', 'parallel', 'ordered', 'followSymlinks',
--- 'followRootSymlink', 'minDepth', 'maxDepth' and 'maxResults'.
+-- | Options for the find functions. Modify the defaults with the modifier
+-- functions.
 --
--- The traversal options choose the order in which the tree is visited. A
--- directory is listed before its contents in every order. For the
--- following tree, with the entries of each directory returned by the
--- operating system in the order shown:
+-- The traversal options ('traversal', 'batched', 'reverseSiblings',
+-- 'parallel', 'ordered') choose the order in which the tree is visited. A
+-- directory is listed before its contents in every order. Each traversal
+-- option documents its output order for the following example tree, with
+-- the entries of each directory returned by the operating system in the
+-- order shown:
 --
 -- > 1
 -- > |-- 2
@@ -249,21 +254,9 @@ data Traversal =
 -- >     |   `-- 9
 -- >     `-- 7
 --
--- * @id@: 1, 2, 4, 8, 5, 3, 6, 9, 7
--- * @batched True@: 1, 2, 3, 4, 5, 8, 6, 7, 9
--- * @batched True . reverseSiblings True@: 1, 2, 3, 6, 7, 9, 4, 5, 8
--- * @traversal BreadthFirst . batched True@: 1, 2, 3, 4, 5, 6, 7, 8, 9
--- * @traversal BreadthFirst . batched True . reverseSiblings True@:
---   1, 2, 3, 6, 7, 4, 5, 8, 9
--- * @parallel True . ordered True@: 1, 2, 4, 8, 5, 3, 6, 9, 7
---
--- @parallel True@ and @traversal BreadthFirst . parallel True@ do not
--- guarantee an order. @batched True@ without 'reverseSiblings', and
--- @traversal BreadthFirst . batched True . reverseSiblings True@, need
--- streamly-core 0.4. Other
--- combinations of the traversal options are not implemented: the stream
--- raises an exception ('GHC.IO.Exception.UnsupportedOperation') when it
--- runs.
+-- A combination of the traversal options that is not implemented gives a
+-- stream that raises an exception ('GHC.IO.Exception.UnsupportedOperation')
+-- when it runs.
 data FindOptions = FindOptions
     { findTraversal :: Traversal
     , findBatched :: Bool
@@ -292,17 +285,28 @@ defaultOptions =
         , findMaxResults = Nothing
         }
 
--- | Read the pending directories depth first or breadth first. Serial
--- 'BreadthFirst' needs @batched True@.
+-- | Traverse the directory tree depth first or breadth first. Serial
+-- 'BreadthFirst' needs @batched True@. For the example tree in
+-- 'FindOptions':
 --
--- Default (without this modifier): 'DepthFirst', the order of GNU @find@.
+-- * @traversal BreadthFirst . batched True@: 1, 2, 3, 4, 5, 6, 7, 8, 9
+--
+-- Default (without this modifier): 'DepthFirst', the order of GNU @find@,
+-- 1, 2, 4, 8, 5, 3, 6, 9, 7 for the example tree.
 traversal :: Traversal -> FindOptions -> FindOptions
 traversal t cfg = cfg {findTraversal = t}
 
 -- | Read a directory to the end before reading any other directory, and
 -- output all its entries together. Keeps one directory open at a time, and
 -- the directories not yet read in memory: those along the current path for
--- 'DepthFirst', those of the next level for 'BreadthFirst'.
+-- 'DepthFirst', those of the next level for 'BreadthFirst'. For the
+-- example tree in 'FindOptions':
+--
+-- * @batched True@: 1, 2, 3, 4, 5, 8, 6, 7, 9
+-- * @traversal BreadthFirst . batched True@: 1, 2, 3, 4, 5, 6, 7, 8, 9
+--
+-- @batched True@ with 'DepthFirst' and without 'reverseSiblings' needs
+-- streamly-core 0.4.
 --
 -- Default (without this modifier): False, a subdirectory is read as soon as
 -- it is found, and the rest of its parent directory after it.
@@ -310,7 +314,14 @@ batched :: Bool -> FindOptions -> FindOptions
 batched x cfg = cfg {findBatched = x}
 
 -- | With 'batched', read the subdirectories of a batch in the reverse of the
--- order they were found. Faster than the forward order.
+-- order they were found. Faster than the forward order. For the example
+-- tree in 'FindOptions':
+--
+-- * @batched True . reverseSiblings True@: 1, 2, 3, 6, 7, 9, 4, 5, 8
+-- * @traversal BreadthFirst . batched True . reverseSiblings True@:
+--   1, 2, 3, 6, 7, 4, 5, 8, 9
+--
+-- @reverseSiblings True@ with 'BreadthFirst' needs streamly-core 0.4.
 --
 -- Default (without this modifier): False, the order they were found.
 reverseSiblings :: Bool -> FindOptions -> FindOptions
@@ -319,7 +330,7 @@ reverseSiblings x cfg = cfg {findReverseSiblings = x}
 -- | Read directories concurrently. Entries are output as soon as they are
 -- read, so the output order is not deterministic, unless 'ordered'. With
 -- 'DepthFirst' each worker continues with the directory it found last. With
--- 'BreadthFirst' the pending directories are read in turn, so one large
+-- 'BreadthFirst' the directories found so far are read in turn, so one large
 -- subtree does not delay the others. Not implemented with 'batched'.
 --
 -- Default (without this modifier): False, one directory is read at a time.
@@ -328,7 +339,9 @@ parallel x cfg = cfg {findParallel = x}
 
 -- | With 'parallel', output the entries in the order of the serial
 -- traversal. Implemented for 'DepthFirst' only. Has no effect on a serial
--- traversal.
+-- traversal. For the example tree in 'FindOptions':
+--
+-- * @parallel True . ordered True@: 1, 2, 4, 8, 5, 3, 6, 9, 7
 --
 -- Default (without this modifier): False.
 ordered :: Bool -> FindOptions -> FindOptions
