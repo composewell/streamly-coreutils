@@ -29,6 +29,19 @@
 -- >> findEither id dir                     -- directories Left, files Right
 -- >> findEitherChunked id dir              -- findEither, in chunks
 --
+-- Several roots (starting points), like GNU @find a b@, which lists all of
+-- @a@ and then all of @b@:
+--
+-- >> Stream.concatMap (find f) (Stream.fromList [a, b])
+-- >> Stream.parConcatMap id (find f) roots     -- roots read concurrently
+-- >> Stream.take n (Stream.concatMap (find f) roots)  -- n paths in total
+--
+-- An empty stream of roots gives an empty output. 'maxResults' and the
+-- workers of 'parallel' apply to each root separately. With the chunked
+-- functions 'Stream.take' counts chunks, not paths. Unlike GNU @find@, a
+-- root that does not exist ends the stream with an exception and the roots
+-- after it are not listed; GNU @find@ reports it and lists the other roots.
+--
 -- Symbolic links are emitted in the output but not followed by default: a
 -- symlink to a directory is reported as an entry and its target is not
 -- traversed, like the GNU find default (@find -P@). Use 'followSymlinks' to
@@ -489,40 +502,50 @@ isDirRoot opts root = do
         then pure False
         else ioError (errnoError "find" eNOENT root)
 
--- | Walk the tree from the root, tagging each element with its depth, then
--- drop the elements above minDepth. @dirRoot@ and @fileRoot@ are the root
--- element for a directory and for any other root, @readRoot@ reads the root
--- directory and @readDir@ any other directory.
-{-# INLINE walk #-}
-walk ::
-       FindOptions
-    -> a
-    -> b
-    -> Stream IO (Either a b)
-    -> (a -> Stream IO (Either a b))
-    -> Path
-    -> Stream IO (Either a b)
-walk opts dirRoot fileRoot readRoot readDir root =
-      fmap snd
-    $ Stream.filter ((>= findMinDepth opts) . fst)
-    $ iterateWith opts next
-    $ Stream.fromEffect (tagRoot <$> isDirRoot opts root)
+-- | Each root as 'Left' if it is a directory, 'Right' otherwise. Raise an
+-- ENOENT exception for a root that does not exist.
+{-# INLINE rootsEither #-}
+rootsEither :: FindOptions -> Stream IO Path -> Stream IO (Either Path Path)
+rootsEither opts = Stream.mapM tagRoot
 
     where
 
-    tagRoot isD = (0 :: Int, if isD then Left dirRoot else Right fileRoot)
+    tagRoot root = do
+        isD <- isDirRoot opts root
+        pure $ (if isD then Left else Right) root
 
-    next (0, Left _)
-        | descends opts 0 = Just (fmap (1,) readRoot)
+-- XXX The chunked directory readers always put a separator between the
+-- directory and the entry name, giving dir//name for a root dir/, where GNU
+-- find gives dir/name. readEitherPaths does not, so a root that ends with a
+-- separator is read with readEitherPaths. walk takes separate readers for
+-- the roots and for the other directories because of this: below a root,
+-- directory paths never end with a separator.
+
+-- | Walk the trees from the @roots@, tagging each element with its depth,
+-- then drop the elements above minDepth. A root that is a directory is a
+-- 'Left' in @roots@. @readRoot@ reads a root directory and @readDir@ any
+-- other directory. The roots have their own reader because the chunked
+-- directory readers give dir//name for a root dir/, see the XXX note above.
+{-# INLINE walk #-}
+walk ::
+       FindOptions
+    -> (a -> Stream IO (Either a a))
+    -> (a -> Stream IO (Either a a))
+    -> Stream IO (Either a a)
+    -> Stream IO (Either a a)
+walk opts readRoot readDir =
+      fmap snd
+    . Stream.filter ((>= findMinDepth opts) . fst)
+    . iterateWith opts next
+    . fmap (0 :: Int,)
+
+    where
+
     next (d, Left dir)
-        | descends opts d = Just (fmap (d + 1,) (readDir dir))
+        | descends opts d = Just (fmap (d + 1,) (reader d dir))
     next _ = Nothing
 
--- The chunked directory readers always put a separator between the directory
--- and the entry name, giving dir//name for a root dir/, where GNU find gives
--- dir/name. readEitherPaths does not, so a root that ends with a separator is
--- read with readEitherPaths.
-
+    reader d = if d == 0 then readRoot else readDir
 
 -- | Output at most @n@ elements in total from a stream of chunks, cutting the
 -- last chunk.
@@ -545,6 +568,27 @@ takeChunks n
 -- Find
 -------------------------------------------------------------------------------
 
+-- The *In functions take a stream of roots, so that the options apply to the
+-- whole output: maxResults counts the paths of all the roots, and a parallel
+-- traversal reads the directories of all the roots with one set of workers.
+-- They are not exported yet; the single root functions are built on them.
+
+-- | Like 'findEither', for each root in a stream of roots, in order.
+{-# INLINE findEitherIn #-}
+findEitherIn ::
+       (FindOptions -> FindOptions)
+    -> Stream IO Path
+    -> Stream IO (Either Path Path)
+findEitherIn f roots =
+      maybe id Stream.take (findMaxResults opts)
+    $ walk opts readDir readDir (rootsEither opts roots)
+
+    where
+
+    opts = f defaultOptions
+
+    readDir = Dir.readEitherPaths (readOptions opts)
+
 -- | Like 'find', with directories as 'Left' and all other entries as
 -- 'Right'. A symbolic link is 'Right' unless it is followed with
 -- 'followSymlinks'.
@@ -555,15 +599,7 @@ takeChunks n
 -- directory cannot be read.
 findEither ::
     (FindOptions -> FindOptions) -> Path -> Stream IO (Either Path Path)
-findEither f root =
-      maybe id Stream.take (findMaxResults opts)
-    $ walk opts root root (readDir root) readDir root
-
-    where
-
-    opts = f defaultOptions
-
-    readDir = Dir.readEitherPaths (readOptions opts)
+findEither f = findEitherIn f . Stream.fromPure
 
 -- | List the root (starting point) and every entry under it, like
 -- @find root@. The root is listed as given and each entry is prefixed with
@@ -588,6 +624,29 @@ findEither f root =
 find :: (FindOptions -> FindOptions) -> Path -> Stream IO Path
 find f = fmap (either id id) . findEither f
 
+-- | Like 'findEitherChunked', for each root in a stream of roots, in order.
+{-# INLINE findEitherChunkedIn #-}
+findEitherChunkedIn ::
+       (FindOptions -> FindOptions)
+    -> Stream IO Path
+    -> Stream IO (Either [Path] [Path])
+findEitherChunkedIn f roots =
+      maybe id takeChunks (findMaxResults opts)
+    $ walk opts readRoot (Dir.readEitherChunks ro)
+    $ fmap (bimap pure pure) (rootsEither opts roots)
+
+    where
+
+    opts = f defaultOptions
+
+    ro = readOptions opts
+
+    -- Each root is in a chunk of its own.
+    readRoot [dir]
+        | Path.hasTrailingSeparator dir =
+            fmap (bimap pure pure) (Dir.readEitherPaths ro dir)
+    readRoot dirs = Dir.readEitherChunks ro dirs
+
 -- | Like 'findEither' but output a stream of lists of paths (chunks) rather
 -- than a single path, which is faster. A 'Left' chunk holds directories only
 -- and a 'Right' chunk all other entries. A symbolic link is in a 'Right' chunk
@@ -602,20 +661,7 @@ findEitherChunked ::
        (FindOptions -> FindOptions)
     -> Path
     -> Stream IO (Either [Path] [Path])
-findEitherChunked f root =
-      maybe id takeChunks (findMaxResults opts)
-    $ walk opts [root] [root] readRoot (Dir.readEitherChunks ro) root
-
-    where
-
-    opts = f defaultOptions
-
-    ro = readOptions opts
-
-    readRoot
-        | Path.hasTrailingSeparator root =
-            fmap (bimap pure pure) (Dir.readEitherPaths ro root)
-        | otherwise = Dir.readEitherChunks ro [root]
+findEitherChunked f = findEitherChunkedIn f . Stream.fromPure
 
 -- | Like 'find' but output a stream of lists of paths (chunks) rather than a
 -- single path, which is faster. A chunk holds either directories only or other
@@ -695,6 +741,51 @@ toLines =
     . Stream.fromList
     . fmap Path.toArray
 
+-- | Like 'findByteChunked', for each root in a stream of roots. The roots
+-- are output in order, each followed by the paths under it.
+{-# INLINE findByteChunkedIn #-}
+findByteChunkedIn ::
+    (FindOptions -> FindOptions) -> Stream IO Path -> Stream IO (Array Word8)
+findByteChunkedIn f roots =
+    maybe id takeLines (findMaxResults opts)
+        $ if findMinDepth opts > 0 || isJust (findMaxDepth opts)
+          then
+              Stream.mapM (toLines . either id id)
+                  (findEitherChunkedIn (const unlimited) roots)
+          else Stream.catRights $ iterateWith opts next seed
+
+    where
+
+    opts = f defaultOptions
+
+    -- maxResults is applied by takeLines
+    unlimited = opts {findMaxResults = Nothing}
+
+    ro = readOptions opts
+
+    seed = Stream.concatMapM rootSeed roots
+
+    -- The root as a line, then the seeds for the tree if it is a directory.
+    rootSeed root = do
+        isD <- isDirRoot opts root
+        rootLine <- toLines [root]
+        pure
+            $ Stream.cons (Right rootLine)
+            $ if isD then dirSeed root else Stream.nil
+
+    dirSeed root =
+        if Path.hasTrailingSeparator root
+        then Stream.concatMapM listRoot (Dir.readEitherPaths ro root)
+        else Stream.fromPure (Left [root])
+
+    -- A directory is output as a line and read as a seed.
+    listRoot (Left dir) = do
+        line <- toLines [dir]
+        pure $ Stream.fromList [Right line, Left [dir]]
+    listRoot (Right file) = Stream.fromPure . Right <$> toLines [file]
+
+    next = either (Just . Dir.readEitherByteChunks ro) (const Nothing)
+
 -- | Like 'find' but outputs the paths as bytes, each path followed by a
 -- newline, in arrays of up to 32 KB. This is the fastest way to list a tree.
 -- A path is not allowed to contain a newline.
@@ -715,38 +806,5 @@ toLines =
 -- directory cannot be read. Not available on Windows.
 findByteChunked ::
     (FindOptions -> FindOptions) -> Path -> Stream IO (Array Word8)
-findByteChunked f root =
-    maybe id takeLines (findMaxResults opts)
-        $ if findMinDepth opts > 0 || isJust (findMaxDepth opts)
-          then Stream.mapM toLines (findChunked (const unlimited) root)
-          else Stream.concatEffect $ do
-            isD <- isDirRoot opts root
-            rootLine <- toLines [root]
-            pure
-                $ Stream.cons rootLine
-                $ if isD then readTree else Stream.nil
-
-    where
-
-    opts = f defaultOptions
-
-    -- maxResults is applied by takeLines
-    unlimited = opts {findMaxResults = Nothing}
-
-    ro = readOptions opts
-
-    readTree =
-          Stream.catRights
-        $ iterateWith opts next
-        $ if Path.hasTrailingSeparator root
-          then Stream.concatMapM listRoot (Dir.readEitherPaths ro root)
-          else Stream.fromPure (Left [root])
-
-    -- A directory is output as a line and read as a seed.
-    listRoot (Left dir) = do
-        line <- toLines [dir]
-        pure $ Stream.fromList [Right line, Left [dir]]
-    listRoot (Right file) = Stream.fromPure . Right <$> toLines [file]
-
-    next = either (Just . Dir.readEitherByteChunks ro) (const Nothing)
+findByteChunked f = findByteChunkedIn f . Stream.fromPure
 #endif
