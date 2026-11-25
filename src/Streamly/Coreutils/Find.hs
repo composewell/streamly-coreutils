@@ -89,12 +89,12 @@ where
 
 import Data.Bifunctor (bimap)
 import Data.List (intercalate)
-import Data.Maybe
-    ( fromMaybe
-#if !defined(CABAL_OS_WINDOWS)
-    , isJust
+#if !MIN_VERSION_streamly(0,12,0)
+import Data.Maybe (fromMaybe)
 #endif
-    )
+#if !defined(CABAL_OS_WINDOWS)
+import Data.Maybe (isJust)
+#endif
 import Foreign.C.Error (eNOENT)
 import GHC.IO.Exception (IOErrorType(UnsupportedOperation))
 import Streamly.Data.Stream.Prelude (Stream)
@@ -447,6 +447,10 @@ followSymlinks x = followRootSymlink x . followNonRootSymlinks x
 -- Directories at smaller depths are still read. A negative @n@ is treated as
 -- 0.
 --
+-- If @n@ is greater than the 'maxDepth', the output is empty and no
+-- directory is read. An exception is still raised if the root does not
+-- exist. GNU @find@ reads the directories down to the @-maxdepth@.
+--
 -- Default (without this modifier): 0, the root is listed.
 minDepth :: Int -> FindOptions -> FindOptions
 minDepth n cfg = cfg {findMinDepth = max 0 n}
@@ -570,10 +574,14 @@ iterateWith opts next
     parNext = fromMaybe Stream.nil . next
 #endif
 
--- | Whether a directory at depth @d@ is read.
+-- | Whether a directory at depth @d@ is read. With minDepth greater than
+-- maxDepth nothing below the root is output, so no directory is read.
 {-# INLINE descends #-}
 descends :: FindOptions -> Int -> Bool
-descends opts d = d < fromMaybe maxBound (findMaxDepth opts)
+descends opts d =
+    case findMaxDepth opts of
+        Nothing -> True
+        Just n -> d < n && findMinDepth opts <= n
 
 -- | Is the supplied root path a directory? Raise an ENOENT exception if it
 -- does not exist.

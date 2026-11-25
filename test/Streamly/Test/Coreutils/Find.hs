@@ -339,6 +339,12 @@ depthSpec =
                 check (minDepth 2) 2 maxBound
             it "minDepth 2 . maxDepth 3 lists depths 2 to 3" $
                 check (minDepth 2 . maxDepth 3) 2 3
+            it "minDepth 2 . maxDepth 1 lists nothing" $
+                check (minDepth 2 . maxDepth 1) 2 1
+            it "minDepth 2 . maxDepth 1 fails on a missing root" $
+                withTempDir $ \root ->
+                    run (minDepth 2 . maxDepth 1) (root </> "missing")
+                        `shouldThrow` isDoesNotExistError
             it "negative depths are 0" $
                 check (minDepth (-1) . maxDepth (-1)) 0 0
             it "with parallel True" $
