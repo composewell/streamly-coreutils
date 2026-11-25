@@ -868,8 +868,36 @@ toLines =
     . Stream.fromList
     . fmap Path.toArray
 
+-- readEitherByteChunks reads the subdirectories it finds in the same call
+-- until its buffer is full, and returns only the remaining ones as Left for
+-- the traversal to schedule. The output order is therefore set by the
+-- reader, not by the traversal options, so findByteChunked ignores
+-- traversal, groupByDirectory and descendLastChildFirst and always iterates
+-- depth first. Otherwise the combinations iterateWith does not implement would
+-- raise UnsupportedOperation although they do not affect the order.
+-- parallel and ordered are kept: parallel reads directories concurrently,
+-- and ordered gives the output order of the serial findByteChunked.
+--
+-- The Haddock of findByteChunked makes the traversal options hints: no
+-- combination raises an exception, and the order is unspecified. A later
+-- version that applies them must fall back to an implemented traversal for
+-- a combination that iterateWith does not implement, instead of raising
+-- UnsupportedOperation. Raising it later would break callers that set the
+-- options today.
+--
+-- With a depth limit findByteChunked is built from findEitherChunkedIn,
+-- which can apply the traversal options. They are ignored there too, so
+-- that the options have the same effect with and without a depth limit.
+--
+-- readEitherByteChunks could support the options to a certain extent. With
+-- an option to read only the given directories and return every
+-- subdirectory as Left, the traversal would schedule every directory, so
+-- traversal, groupByDirectory and descendLastChildFirst would apply at the
+-- granularity of a chunk.
+
 -- | Like 'findByteChunked', for each root in a stream of roots. The roots
--- are output in order, each followed by the paths under it.
+-- are output in order, each followed by the paths under it in an
+-- unspecified order.
 {-# INLINE findByteChunkedIn #-}
 findByteChunkedIn ::
     (FindOptions -> FindOptions) -> Stream IO Path -> Stream IO (Array Word8)
@@ -879,14 +907,22 @@ findByteChunkedIn f roots =
           then
               Stream.mapM (toLines . either id id)
                   (findEitherChunkedIn (const unlimited) roots)
-          else Stream.catRights $ iterateWith opts next seed
+          else Stream.catRights $ iterateWith byteOpts next seed
 
     where
 
     opts = f defaultOptions
 
     -- maxResults is applied by takeLines
-    unlimited = opts {findMaxResults = Nothing}
+    unlimited = byteOpts {findMaxResults = Nothing}
+
+    -- The traversal options are ignored, see the note above.
+    byteOpts =
+        opts
+            { findTraversal = DepthFirst
+            , findGroupByDirectory = False
+            , findDescendLastChildFirst = False
+            }
 
     ro = readOptions opts
 
@@ -918,10 +954,13 @@ findByteChunkedIn f roots =
 -- The bytes of a path are the bytes the operating system returns, without
 -- any decoding or encoding. A path is not allowed to contain a newline.
 --
--- The root is output first. The order of the other paths is unspecified;
--- it is neither depth first nor breadth first, whatever the 'traversal'.
--- With 'minDepth' or 'maxDepth', the paths are output in the 'traversal'
--- order, but listing is slower.
+-- The root is output first. The order of the other paths is unspecified.
+-- 'minDepth' and 'maxDepth' apply; with either of them listing is slower.
+--
+-- 'traversal', 'groupByDirectory' and 'descendLastChildFirst' are hints: no
+-- combination of them raises an exception. They are currently ignored. A
+-- later version may use them to choose the order where it can; the order
+-- stays unspecified.
 --
 -- The arrays can be written out unchanged:
 --

@@ -335,16 +335,33 @@ unsupported =
       )
     ]
 
+-- | findByteChunked ignores the traversal options, so it is tested
+-- separately.
 unsupportedSpec :: Spec
 unsupportedSpec =
-    forM_ unsupported $ \(f, name) ->
-        forM_ variants $ \(vname, run) ->
-            it (vname ++ " (" ++ name ++ ") raises UnsupportedOperation") $
-                withTempDir $ \root -> do
-                    makeFixture root
-                    run f root `shouldThrow` isUnsupported
+    forM_ unsupported $ \(f, name) -> do
+        forM_ (filter ((/= "findByteChunked") . fst) variants)
+            $ \(vname, run) ->
+                it (vname ++ " (" ++ name ++ ") " ++ raises) $
+                    withTempDir $ \root -> do
+                        makeFixture root
+                        run f root `shouldThrow` isUnsupported
+#if !defined(CABAL_OS_WINDOWS)
+        it ("findByteChunked (" ++ name ++ ") lists the tree") $
+            withTempDir $ \root -> do
+                makeFixture root
+                xs <- findByteChunkedS f root
+                sort xs `shouldBe` fixtureAt root 0 maxBound
+        it ("findByteChunked (maxDepth 2 . " ++ name ++ ") lists the tree") $
+            withTempDir $ \root -> do
+                makeFixture root
+                xs <- findByteChunkedS (maxDepth 2 . f) root
+                sort xs `shouldBe` fixtureAt root 0 2
+#endif
 
     where
+
+    raises = "raises UnsupportedOperation"
 
     isUnsupported e = ioe_type e == UnsupportedOperation
 
