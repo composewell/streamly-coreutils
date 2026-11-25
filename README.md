@@ -120,7 +120,7 @@ included in this package. Build it with `cabal build -f hfd hfd`.
 `parallel`, output in the serial order). For example,
 `find (traversal BreadthFirst . batched True)` lists the tree level by
 level. Streamly's stream combinators make each traversal a few lines of
-code, so other orders can be added the same way.
+code, so other variants can be added the same way.
 
 ## Commands
 

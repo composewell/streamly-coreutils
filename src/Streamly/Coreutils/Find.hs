@@ -7,11 +7,12 @@
 -- Stability   : experimental
 -- Portability : GHC
 --
--- Walk a directory tree, like GNU @find@ without an expression. The find
--- @root@ is the starting point that is the path given to a find function. The
--- term @root@ in this context does not mean the file system root @/@. The
--- output is the root followed by every entry under it, each prefixed with the
--- root. A root that is not a directory is listed by itself.
+-- Walk a directory tree, like GNU @find@. In find terminology, the @root@ of
+-- the tree or the starting point is the path given to a find function. The
+-- term @root@ in this context does not mean the file system root. The output
+-- of find is the root followed by every entry under it, each prefixed with the
+-- root. The comments in the example below show the equivalent GNU find
+-- command.
 --
 -- Usage:
 --
@@ -24,9 +25,10 @@
 -- >> find (traversal BreadthFirst . batched True) dir  -- level by level
 -- >> findEither id dir                     -- directories Left, files Right
 --
--- Symbolic links are listed but not followed by default: a symlink to a
--- directory is reported as an entry and its target is not traversed, like the
--- GNU find default (@find -P@). Use 'followSymlinks' to follow them.
+-- Symbolic links are emitted in the output but not followed by default: a
+-- symlink to a directory is reported as an entry and its target is not
+-- traversed, like the GNU find default (@find -P@). Use 'followSymlinks' to
+-- follow them.
 --
 -- Caveats, compared to GNU @find@: A directory that cannot be read, e.g. for
 -- lack of permission, ends the stream with an exception. GNU @find@ reports it
@@ -143,19 +145,21 @@ import Streamly.Coreutils.FileTest (isDir, pathExists, test, testl)
 --   > traversal BreadthFirst . parallel True    224   134           94
 --   > parallel True . ordered True              234   174          154
 --
--- * The default traversal appends StreamK streams (StreamK.concatIterateWith
---   StreamK.append). Stream.concatIterate gives the same order but took 274,
---   264 and 154 ms; it is kept commented out in iterateWith for benchmarking.
+-- * The default traversal uses (StreamK.concatIterateWith StreamK.append).
+--   Stream.concatIterate gives the same order but took 274, 264 and 154 ms; it
+--   is kept commented out in iterateWith for benchmarking.
 --
--- * The traversal options follow the axes of the tree traversal notes in
---   the streamly repository (docs/Developer/tree-traversal.md): expansion
---   order (traversal), batching (batched), sibling order (reverseSiblings)
---   and concurrency (parallel, ordered). One constructor per traversal,
---   each name combining several choices (WideDepthFirstReverse,
---   DepthFirstParallelOrdered), was replaced because adding the remaining
---   orders multiplied the constructors. Not every combination has a
---   streamly combinator; iterateWith maps the implemented ones and the
---   others raise an UnsupportedOperation exception when the stream runs.
+-- * The traversal options are based on the axes described in the tree
+--   traversal notes in the streamly repository
+--   (docs/Developer/tree-traversal.md). The axes are: expansion order
+--   (traversal), batching (batched), sibling order (reverseSiblings) and
+--   concurrency (parallel, ordered). Earlier we used a one constructor per
+--   traversal scheme, each name combining several choices
+--   (WideDepthFirstReverse, DepthFirstParallelOrdered), it was replaced
+--   because adding the remaining orders blew up the constructors. Not every
+--   combination of axes has a corresponding streamly combinator; iterateWith
+--   maps the implemented ones and the others raise an UnsupportedOperation
+--   exception when the stream runs.
 --
 -- * Post order (find -depth), the remaining axis, is not exported: no
 --   streamly combinator implements it yet.
@@ -163,8 +167,8 @@ import Streamly.Coreutils.FileTest (isDir, pathExists, test, testl)
 -- * StreamK.mergeIterateWith StreamK.interleave was dropped. It merges the
 --   streams pairwise in a balanced tree, so the output is not a useful
 --   order, it keeps the partly read directories open and it was the
---   slowest traversal. traversal BreadthFirst . parallel True gives the fair
---   progress across subtrees it was meant for.
+--   slowest traversal. (traversal BreadthFirst . parallel True) is a better
+--   alternative.
 --
 -- * For the unordered parallel traversals, "depth first" and "breadth
 --   first" describe how directories are scheduled, not the output order.
@@ -173,24 +177,23 @@ import Streamly.Coreutils.FileTest (isDir, pathExists, test, testl)
 --   Channel/Append.hs): a worker continues with the directory queued last,
 --   which is depth first. With interleaved True the channel has a FIFO
 --   queue (enqueueFIFO in Channel/Interleave.hs) and runs the pending
---   directories round robin, which is breadth first. The comment "The
---   channel q should be FIFO for DFS, otherwise it is BFS" in
---   parConcatIterate has FIFO and LIFO the other way round.
+--   directories round robin, which is breadth first.
 --
--- * The serial traversals use the concat tree iterations, not the unfold
+-- * The serial traversals use the concatIterate combinators, not the unfold
 --   ones (unfoldIterateDfs, bfsUnfoldIterate, ...). In streamly-core 0.3 the
 --   unfold iterations open every pending directory as soon as it is emitted,
 --   so a breadth first traversal can exceed the open file limit.
 --
 -- * Each element carries its depth, the root being 0, to implement minDepth
---   and maxDepth. A directory at maxDepth is listed but not read.
+--   and maxDepth. A directory at maxDepth is emitted but not read.
 --   readEitherChunks reads only the directories it is given, so all paths in
 --   one of its chunks have the same depth.
 --
 -- * readEitherByteChunks reads the subdirectories it finds in the same call
 --   until its buffer is full, so a chunk can contain several depths, and the
 --   traversal only schedules the directories it returns unread. With a depth
---   limit, findByteChunked is built from findChunked instead.
+--   limit, findByteChunked is built from findChunked instead -- which is not
+--   efficient, we can fix readEitherByteChunks to support depth cut-off.
 --
 -- * The chunked readers emit directories only as Left. find and findChunked
 --   output the Left elements too, so that directories are listed like GNU
@@ -464,8 +467,8 @@ iterateWith opts next
 descends :: FindOptions -> Int -> Bool
 descends opts d = d < fromMaybe maxBound (findMaxDepth opts)
 
--- | The root as a directory ('Left') or another entry ('Right'). Raise an
--- ENOENT exception if it does not exist.
+-- | Is the supplied root path a directory? Raise an ENOENT exception if it
+-- does not exist.
 isDirRoot :: FindOptions -> Path -> IO Bool
 isDirRoot opts root = do
     let testRoot =
@@ -578,9 +581,9 @@ findEither f root =
 find :: (FindOptions -> FindOptions) -> Path -> Stream IO Path
 find f = fmap (either id id) . findEither f
 
--- | Like 'find' but outputs the paths in chunks, which is faster. A chunk
--- holds either directories only or other entries only. Chunks are never
--- empty.
+-- | Like 'find' but output a stream of list of paths (chunks) rather than a
+-- single path, which is faster. A chunk holds either directories only or other
+-- entries only. Chunks are never empty.
 --
 -- To print the paths one per line, flatten the chunks first:
 --
@@ -671,7 +674,7 @@ toLines =
 
 -- | Like 'find' but outputs the paths as bytes, each path followed by a
 -- newline, in arrays of up to 32 KB. This is the fastest way to list a tree.
--- A path containing a newline cannot be told apart from two paths.
+-- A path is not allowed to contain a newline.
 --
 -- To fill its buffers, the directory reader reads the subdirectories it
 -- finds before returning, so the output is not in the order of the chosen
