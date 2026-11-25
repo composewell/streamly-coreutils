@@ -181,6 +181,14 @@ import Streamly.Coreutils.FileTest (isDir, pathExists, test, testl)
 --   iterateWith maps the implemented ones and the others raise an
 --   UnsupportedOperation exception when the stream runs.
 --
+-- * groupByDirectory False is the interleaved batching of the streamly
+--   notes for both expansion orders: with BreadthFirst it is the breadth /
+--   interleaved order, round robin over the directories that are partly
+--   read or not yet read, not a level order. The parallel version is
+--   parConcatIterate (interleaved True). The serial version,
+--   wideConcatIterate, is not yet in streamly-core master, so the serial
+--   traversal raises an UnsupportedOperation exception.
+--
 -- * Post order (find -depth), the remaining axis, is not exported: no
 --   streamly combinator implements it yet.
 --
@@ -196,13 +204,13 @@ import Streamly.Coreutils.FileTest (isDir, pathExists, test, testl)
 --   channel. The default channel has a LIFO queue (enqueueLIFO in
 --   Channel/Append.hs): a worker continues with the directory queued last,
 --   which is depth first. With interleaved True the channel has a FIFO
---   queue (enqueueFIFO in Channel/Interleave.hs) and runs the pending
---   directories round robin, which is breadth first.
+--   queue (enqueueFIFO in Channel/Interleave.hs) and reads the partly read
+--   and unread directories round robin, which is breadth first.
 --
 -- * The serial traversals use the concatIterate combinators, not the unfold
 --   ones (unfoldIterateDfs, bfsUnfoldIterate, ...). In streamly-core 0.3 the
---   unfold iterations open every pending directory as soon as it is emitted,
---   so a breadth first traversal can exceed the open file limit.
+--   unfold iterations open each directory as soon as it is emitted, so a
+--   breadth first traversal can exceed the open file limit.
 --
 -- * Each element carries its depth, the root being 0, to implement minDepth
 --   and maxDepth. A directory at maxDepth is emitted but not read.
@@ -231,10 +239,15 @@ data Traversal =
       -- directories on the current path open, unless 'groupByDirectory';
       -- a very deep tree can exceed the open file limit.
     | BreadthFirst
-      -- ^ Breadth first: all the directories at one depth are read before
-      -- any directory at the next depth. With 'parallel', the directories
-      -- found so far are read in turn, one entry from each at a time, so
-      -- directories at different depths are read concurrently.
+      -- ^ Breadth first: directories are read in the order they were
+      -- found. With 'groupByDirectory', all the directories at one depth
+      -- are read before any directory at the next depth, the level order.
+      -- Without 'groupByDirectory', the directories that are partly read
+      -- or not yet read are read round robin, one entry from each in turn,
+      -- which is not a level order; for the example tree in 'FindOptions'
+      -- this gives 1, 2, 3, 4, 6, 5, 8, 7, 9. Keeps every partly read
+      -- directory open; a very wide tree can exceed the open file limit.
+      -- Without 'groupByDirectory', implemented only with 'parallel'.
 
 -- | Options for the find functions. Modify the defaults with the modifier
 -- functions. When two modifiers set the same option, the one applied last,
@@ -299,15 +312,21 @@ defaultOptions =
 traversal :: Traversal -> FindOptions -> FindOptions
 traversal t cfg = cfg {findTraversal = t}
 
--- | Output all the entries of a directory together: read a directory fully
--- before reading any other directory.
+-- | Read each directory from start to end before the reader moves on to
+-- another directory.
 --
--- Only one directory is open at a time. The paths of the subdirectories
--- found but not yet read are kept in memory. With 'DepthFirst', these are
--- the unread subdirectories of each directory on the path from the root to
--- the directory being read. With 'BreadthFirst', these are the unread
--- directories at the current depth and the subdirectories found so far at
--- the next depth.
+-- In a serial traversal only one directory is open at a time, and the
+-- entries of each directory are output together. The paths of the
+-- subdirectories found but not yet read are kept in memory. With
+-- 'DepthFirst', these are the unread subdirectories of each directory on
+-- the path from the root to the directory being read. With 'BreadthFirst',
+-- these are the unread directories at the current depth and the
+-- subdirectories found so far at the next depth.
+--
+-- In a 'parallel' traversal each worker has one directory open. Without
+-- 'ordered', the entries of directories read by different workers can be
+-- interleaved in the output. With 'ordered', the output is the order of the
+-- serial traversal. Not implemented with 'parallel'.
 --
 -- For the example tree in 'FindOptions':
 --
@@ -319,8 +338,13 @@ traversal t cfg = cfg {findTraversal = t}
 -- @groupByDirectory True@ with 'DepthFirst' and without
 -- 'descendLastChildFirst' needs streamly-core 0.4.
 --
--- Default (without this modifier): False, a subdirectory is read as soon as
--- it is found, and the rest of its parent directory after it.
+-- Default (without this modifier): False, the entries of different
+-- directories are interleaved. When a subdirectory is found, reading its
+-- parent directory stops. With 'DepthFirst' the subdirectory is read next,
+-- and the rest of its parent after it. With 'BreadthFirst' the rest of the
+-- parent and then the subdirectory are queued after the directories that
+-- are partly read or not yet read, so these directories are read round
+-- robin, one entry from each in turn.
 groupByDirectory :: Bool -> FindOptions -> FindOptions
 groupByDirectory x cfg = cfg {findGroupByDirectory = x}
 
@@ -338,6 +362,9 @@ groupByDirectory x cfg = cfg {findGroupByDirectory = x}
 -- 'groupByDirectory' a subdirectory is read before its later siblings are
 -- found, so there is no list of siblings to reverse. With 'BreadthFirst',
 -- needs streamly-core 0.4.
+--
+-- In a 'parallel' traversal without 'ordered', sets the order in which the
+-- subdirectories are scheduled, not the output order.
 --
 -- Default (without this modifier): False, the order they were found.
 descendLastChildFirst :: Bool -> FindOptions -> FindOptions
