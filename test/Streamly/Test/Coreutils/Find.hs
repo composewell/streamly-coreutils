@@ -219,6 +219,19 @@ traversals =
       , "groupByDirectory True . descendLastChildFirst True"
       , Just isWideDfs
       )
+    , ( descendLastChildFirst True . groupByDirectory True
+      , "descendLastChildFirst True . groupByDirectory True"
+      , Just isWideDfs
+      )
+    , (descendLastChildFirst True, "descendLastChildFirst True", Just isDfs)
+    , ( groupByDirectory False . descendLastChildFirst True
+      , "groupByDirectory False . descendLastChildFirst True"
+      , Just isDfs
+      )
+    , ( parallel True . descendLastChildFirst True
+      , "parallel True . descendLastChildFirst True"
+      , Nothing
+      )
     , ( traversal BreadthFirst . groupByDirectory True
       , "traversal BreadthFirst . groupByDirectory True"
       , Just isBfs
@@ -283,7 +296,9 @@ traversalSpec (f, name, order) =
 unsupported :: [(Options, String)]
 unsupported =
     [ (traversal BreadthFirst, "traversal BreadthFirst")
-    , (descendLastChildFirst True, "descendLastChildFirst True")
+    , ( parallel True . groupByDirectory True . descendLastChildFirst True
+      , "parallel True . groupByDirectory True . descendLastChildFirst True"
+      )
     , ( parallel True . groupByDirectory True
       , "parallel True . groupByDirectory True"
       )

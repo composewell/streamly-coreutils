@@ -236,7 +236,8 @@ data Traversal =
       -- directories at different depths are read concurrently.
 
 -- | Options for the find functions. Modify the defaults with the modifier
--- functions.
+-- functions. When two modifiers set the same option, the one applied last,
+-- the leftmost in a composition with @(.)@, takes effect.
 --
 -- The traversal options ('traversal', 'groupByDirectory',
 -- 'descendLastChildFirst', 'parallel', 'ordered') choose the order in which
@@ -332,8 +333,10 @@ groupByDirectory x cfg = cfg {findGroupByDirectory = x}
 -- * @traversal BreadthFirst . groupByDirectory True
 --   . descendLastChildFirst True@: 1, 2, 3, 6, 7, 4, 5, 8, 9
 --
--- Supported only with 'groupByDirectory'. With 'BreadthFirst', needs
--- streamly-core 0.4.
+-- Applies only with 'groupByDirectory' and is ignored without it. Without
+-- 'groupByDirectory' a subdirectory is read before its later siblings are
+-- found, so there is no list of siblings to reverse. With 'BreadthFirst',
+-- needs streamly-core 0.4.
 --
 -- Default (without this modifier): False, the order they were found.
 descendLastChildFirst :: Bool -> FindOptions -> FindOptions
@@ -431,6 +434,14 @@ readOptions opts =
     . DirIO.ignoreInaccessible True
 #endif
 
+-- | Whether the traversal is grouped by directory, and whether its descent
+-- is reversed. descendLastChildFirst is ignored without groupByDirectory.
+batching :: FindOptions -> (Bool, Bool)
+batching opts =
+    ( findGroupByDirectory opts
+    , findGroupByDirectory opts && findDescendLastChildFirst opts
+    )
+
 -- | The traversal options as text, for error messages.
 traversalName :: FindOptions -> String
 traversalName opts =
@@ -438,12 +449,10 @@ traversalName opts =
         [ case findTraversal opts of
             DepthFirst -> "DepthFirst"
             BreadthFirst -> "BreadthFirst"
-        , if findGroupByDirectory opts
-          then "grouped by directory"
-          else "interleaved"
-        , if findDescendLastChildFirst opts
-          then "last child first"
-          else "first child first"
+        , case batching opts of
+            (False, _) -> "interleaved"
+            (True, False) -> "grouped by directory"
+            (True, True) -> "grouped by directory, last child first"
         , if not (findParallel opts)
           then "serial"
           else if findOrdered opts
@@ -462,7 +471,7 @@ iterateWith ::
     -> Stream IO a
 iterateWith opts next
     | findParallel opts =
-        case (findTraversal opts, batching, findOrdered opts) of
+        case (findTraversal opts, batching opts, findOrdered opts) of
             (DepthFirst, (False, False), False) ->
                 Stream.parConcatIterate id parNext
             (BreadthFirst, (False, False), False) ->
@@ -471,7 +480,7 @@ iterateWith opts next
                 Stream.parConcatIterate (Stream.ordered True) parNext
             _ -> unsupported
     | otherwise =
-        case (findTraversal opts, batching) of
+        case (findTraversal opts, batching opts) of
             -- Slower than the StreamK append, see the design notes.
             -- (DepthFirst, (False, False)) -> Stream.concatIterate next
             (DepthFirst, (False, False)) ->
@@ -487,8 +496,6 @@ iterateWith opts next
             _ -> unsupported
 
     where
-
-    batching = (findGroupByDirectory opts, findDescendLastChildFirst opts)
 
     unsupported _ =
         Stream.fromEffect
