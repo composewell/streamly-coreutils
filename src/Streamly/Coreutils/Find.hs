@@ -23,7 +23,11 @@
 -- >> find (followRootSymlink True) dir     -- find -H dir
 -- >> find (parallel True) dir             -- unordered, concurrent traversal
 -- >> find (traversal BreadthFirst . batched True) dir  -- level by level
+--
+-- Distinguish files and directories:
+--
 -- >> findEither id dir                     -- directories Left, files Right
+-- >> findEitherChunked id dir              -- findEither, in chunks
 --
 -- Symbolic links are emitted in the output but not followed by default: a
 -- symlink to a directory is reported as an entry and its target is not
@@ -47,6 +51,7 @@ module Streamly.Coreutils.Find
     (
       find
     , findEither
+    , findEitherChunked
     , findChunked
 #if !defined(CABAL_OS_WINDOWS)
     , findByteChunked
@@ -522,17 +527,19 @@ walk opts dirRoot fileRoot readRoot readDir root =
 -- | Output at most @n@ elements in total from a stream of chunks, cutting the
 -- last chunk.
 {-# INLINE takeChunks #-}
-takeChunks :: Int -> Stream IO [a] -> Stream IO [a]
+takeChunks ::
+    Int -> Stream IO (Either [a] [b]) -> Stream IO (Either [a] [b])
 takeChunks n
     | n <= 0 = const Stream.nil
     | otherwise =
           fmap snd
         . Stream.takeEndBy ((<= 0) . fst)
-        . Stream.postscanl (Scanl.mkScanl step (n, []))
+        . Stream.postscanl (Scanl.mkScanl step (n, Left []))
 
     where
 
-    step (r, _) xs = (r - length xs, take r xs)
+    step (r, _) xs =
+        (r - either length length xs, bimap (take r) (take r) xs)
 
 -------------------------------------------------------------------------------
 -- Find
@@ -581,9 +588,39 @@ findEither f root =
 find :: (FindOptions -> FindOptions) -> Path -> Stream IO Path
 find f = fmap (either id id) . findEither f
 
--- | Like 'find' but output a stream of list of paths (chunks) rather than a
+-- | Like 'findEither' but output a stream of lists of paths (chunks) rather
+-- than a single path, which is faster. A 'Left' chunk holds directories only
+-- and a 'Right' chunk all other entries. A symbolic link is in a 'Right' chunk
+-- unless it is followed with 'followSymlinks'. Chunks are never empty.
+--
+-- Pass the modifier as 'id' for the defaults; each modifier documents its own
+-- default.
+--
+-- Raises an exception if the root (starting point) does not exist or a
+-- directory cannot be read.
+findEitherChunked ::
+       (FindOptions -> FindOptions)
+    -> Path
+    -> Stream IO (Either [Path] [Path])
+findEitherChunked f root =
+      maybe id takeChunks (findMaxResults opts)
+    $ walk opts [root] [root] readRoot (Dir.readEitherChunks ro) root
+
+    where
+
+    opts = f defaultOptions
+
+    ro = readOptions opts
+
+    readRoot
+        | Path.hasTrailingSeparator root =
+            fmap (bimap pure pure) (Dir.readEitherPaths ro root)
+        | otherwise = Dir.readEitherChunks ro [root]
+
+-- | Like 'find' but output a stream of lists of paths (chunks) rather than a
 -- single path, which is faster. A chunk holds either directories only or other
--- entries only. Chunks are never empty.
+-- entries only; 'findEitherChunked' marks directory chunks as 'Left'. Chunks
+-- are never empty.
 --
 -- To print the paths one per line, flatten the chunks first:
 --
@@ -603,21 +640,7 @@ find f = fmap (either id id) . findEither f
 -- Raises an exception if the root (starting point) does not exist or a
 -- directory cannot be read.
 findChunked :: (FindOptions -> FindOptions) -> Path -> Stream IO [Path]
-findChunked f root =
-      maybe id takeChunks (findMaxResults opts)
-    $ either id id
-    <$> walk opts [root] [root] readRoot (Dir.readEitherChunks ro) root
-
-    where
-
-    opts = f defaultOptions
-
-    ro = readOptions opts
-
-    readRoot
-        | Path.hasTrailingSeparator root =
-            fmap (bimap pure pure) (Dir.readEitherPaths ro root)
-        | otherwise = Dir.readEitherChunks ro [root]
+findChunked f = fmap (either id id) . findEitherChunked f
 
 #if !defined(CABAL_OS_WINDOWS)
 data Counts = Counts !Int !Int

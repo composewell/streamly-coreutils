@@ -16,6 +16,7 @@
 module Streamly.Test.Coreutils.Find (main) where
 
 import Control.Monad (forM_)
+import Data.Bifunctor (bimap)
 import Data.Either (lefts, rights)
 import Data.List (isPrefixOf, sort)
 import System.Directory
@@ -43,6 +44,7 @@ import Streamly.Coreutils.Find
     , find
     , findChunked
     , findEither
+    , findEitherChunked
     , maxDepth
     , maxResults
     , minDepth
@@ -118,6 +120,13 @@ findEitherS f dir = do
     xs <- Stream.toList (findEither f p)
     pure (map (either (Left . Path.toString) (Right . Path.toString)) xs)
 
+findEitherChunkedS ::
+    Options -> FilePath -> IO [Either [FilePath] [FilePath]]
+findEitherChunkedS f dir = do
+    p <- Path.fromString dir
+    xs <- Stream.toList (findEitherChunked f p)
+    pure (map (bimap (map Path.toString) (map Path.toString)) xs)
+
 findChunkedS :: Options -> FilePath -> IO [[FilePath]]
 findChunkedS f dir = do
     p <- Path.fromString dir
@@ -136,6 +145,9 @@ variants :: [(String, Options -> FilePath -> IO [FilePath])]
 variants =
     [ ("find", findS)
     , ("findEither", \f d -> map (either id id) <$> findEitherS f d)
+    , ( "findEitherChunked"
+      , \f d -> concatMap (either id id) <$> findEitherChunkedS f d
+      )
     , ("findChunked", \f d -> concat <$> findChunkedS f d)
 #if !defined(CABAL_OS_WINDOWS)
     , ("findByteChunked", findByteChunkedS)
@@ -238,6 +250,15 @@ traversalSpec (f, name, order) =
                 sort (lefts xs)
                     `shouldBe` sort (root : map (root </>) fixtureDirs)
                 sort (rights xs) `shouldBe` sort (map (root </>) fixtureFiles)
+
+        it "findEitherChunked lists the tree, directories as Left" $
+            withTempDir $ \root -> do
+                makeFixture root
+                xs <- findEitherChunkedS f root
+                sort (concat (lefts xs))
+                    `shouldBe` sort (root : map (root </>) fixtureDirs)
+                sort (concat (rights xs))
+                    `shouldBe` sort (map (root </>) fixtureFiles)
 
         forM_ variants $ \(vname, run) ->
             it (vname ++ " lists every path once") $
@@ -429,6 +450,11 @@ main = hspec $ do
             makeFixture root
             xs <- findChunkedS id root
             any null xs `shouldBe` False
+    describe "findEitherChunked" $
+        it "outputs no empty chunk" $ withTempDir $ \root -> do
+            makeFixture root
+            xs <- findEitherChunkedS id root
+            any (either null null) xs `shouldBe` False
     forM_ traversals traversalSpec
     describe "unsupported traversal options" unsupportedSpec
     describe "depth limits" depthSpec
