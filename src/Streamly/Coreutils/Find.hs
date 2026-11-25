@@ -80,6 +80,7 @@ module Streamly.Coreutils.Find
     , ordered
     , followSymlinks
     , followRootSymlink
+    , followNonRootSymlinks
     , minDepth
     , maxDepth
     , maxResults
@@ -265,8 +266,8 @@ data FindOptions = FindOptions
     , findDescendLastChildFirst :: Bool
     , findParallel :: Bool
     , findOrdered :: Bool
-    , findFollowSymlinks :: Bool
     , findFollowRootSymlink :: Bool
+    , findFollowNonRootSymlinks :: Bool
     , findMinDepth :: Int
     , findMaxDepth :: Maybe Int
     , findMaxResults :: Maybe Int
@@ -280,8 +281,8 @@ defaultOptions =
         , findDescendLastChildFirst = False
         , findParallel = False
         , findOrdered = False
-        , findFollowSymlinks = False
         , findFollowRootSymlink = False
+        , findFollowNonRootSymlinks = False
         , findMinDepth = 0
         , findMaxDepth = Nothing
         , findMaxResults = Nothing
@@ -363,31 +364,56 @@ parallel x cfg = cfg {findParallel = x}
 ordered :: Bool -> FindOptions -> FindOptions
 ordered x cfg = cfg {findOrdered = x}
 
--- | Descend into directories reached through symbolic links, like @find -L@.
--- This includes a symbolic link given as the root (starting point).
---
--- Default (without this modifier): symbolic links are listed but not
--- followed, like @find -P@.
---
--- There is no loop detection: through a symbolic link to an ancestor
--- directory the traversal lists the same entries again at each level, about
--- 40 levels deep, until resolving the path exceeds the system limit on
--- symbolic links (ELOOP). Broken symbolic links, symbolic link loops and
--- symbolic links whose target cannot be accessed are left out of the
--- output. GNU @find -L@ reports each of these and continues. Has no effect
--- on Windows.
-followSymlinks :: Bool -> FindOptions -> FindOptions
-followSymlinks x cfg = cfg {findFollowSymlinks = x}
-
 -- | Descend into the root (starting point) if it is a symbolic link to a
--- directory, like @find -H@. Symbolic links under the root are listed but
--- not followed.
--- 'followSymlinks' implies this.
+-- directory, like @find -H@. Does not change whether the symbolic links
+-- under the root are followed, see 'followNonRootSymlinks'.
 --
 -- Default (without this modifier): a symbolic link given as the root is
 -- listed by itself, like @find -P@.
 followRootSymlink :: Bool -> FindOptions -> FindOptions
 followRootSymlink x cfg = cfg {findFollowRootSymlink = x}
+
+-- | Descend into the directories reached through the symbolic links under
+-- the root (starting point). Does not change whether a symbolic link given
+-- as the root is followed, see 'followRootSymlink'. GNU @find@ has no option
+-- for this alone; @find -L@ follows the root too.
+--
+-- If the root is a symbolic link and is not followed, it is listed by
+-- itself and nothing under it is read, so this option has no effect.
+--
+-- There is no loop detection: through a symbolic link to an ancestor
+-- directory the traversal lists the same entries again at each level, about
+-- 40 levels deep, until resolving the path exceeds the system limit on
+-- symbolic links (ELOOP). GNU @find -L@ reports a symbolic link to an
+-- ancestor directory as a loop and does not descend into it.
+--
+-- Broken symbolic links, symbolic link loops and symbolic links whose target
+-- cannot be accessed are left out of the output. This differs from GNU
+-- @find -L@, which:
+--
+-- * lists a broken symbolic link, without an error;
+-- * lists a symbolic link to an inaccessible target and reports an error;
+-- * reports an error for a symbolic link loop and does not list it.
+--
+-- Has no effect on Windows.
+--
+-- Default (without this modifier): symbolic links under the root are
+-- listed but not followed, like @find -P@.
+followNonRootSymlinks :: Bool -> FindOptions -> FindOptions
+followNonRootSymlinks x cfg = cfg {findFollowNonRootSymlinks = x}
+
+-- | Descend into directories reached through symbolic links, the root
+-- (starting point) included, like @find -L@. @followSymlinks False@ follows
+-- none, like @find -P@. The caveats of 'followNonRootSymlinks' apply.
+--
+-- Definition:
+--
+-- >>> followSymlinks x = followRootSymlink x . followNonRootSymlinks x
+--
+-- Default (without this modifier): symbolic links are listed but not
+-- followed, like @find -P@.
+followSymlinks :: Bool -> FindOptions -> FindOptions
+followSymlinks x = followRootSymlink x . followNonRootSymlinks x
 
 -- | Do not output entries at depths less than @n@, like @find -mindepth n@.
 -- The root (starting point) is at depth 0 and the entries in it at depth 1.
@@ -398,7 +424,7 @@ followRootSymlink x cfg = cfg {findFollowRootSymlink = x}
 minDepth :: Int -> FindOptions -> FindOptions
 minDepth n cfg = cfg {findMinDepth = max 0 n}
 
--- | Do not descend below depth @n@, like @find -maxdepth n@. The root
+-- | Do not descend more than depth @n@, like @find -maxdepth n@. The root
 -- (starting point) is at depth 0, so @maxDepth 0@ lists only the root and
 -- @maxDepth 1@ lists the root and its entries. A negative @n@ is treated as
 -- 0.
@@ -428,7 +454,7 @@ readOptions :: FindOptions -> ReadOptions -> ReadOptions
 readOptions _ = id
 #else
 readOptions opts =
-      DirIO.followSymlinks (findFollowSymlinks opts)
+      DirIO.followSymlinks (findFollowNonRootSymlinks opts)
     . DirIO.ignoreSymlinkLoops True
     . DirIO.ignoreMissing True
     . DirIO.ignoreInaccessible True
@@ -527,7 +553,7 @@ descends opts d = d < fromMaybe maxBound (findMaxDepth opts)
 isDirRoot :: FindOptions -> Path -> IO Bool
 isDirRoot opts root = do
     let testRoot =
-            if findFollowSymlinks opts || findFollowRootSymlink opts
+            if findFollowRootSymlink opts
             then test
             else testl
     r <- testRoot root isDir
@@ -627,8 +653,8 @@ findEitherIn f roots =
     readDir = Dir.readEitherPaths (readOptions opts)
 
 -- | Like 'find', with directories as 'Left' and all other entries as
--- 'Right'. A symbolic link is 'Right' unless it is followed with
--- 'followSymlinks'.
+-- 'Right'. A symbolic link to a directory is 'Right' unless it is followed
+-- ('followSymlinks', 'followRootSymlink', 'followNonRootSymlinks').
 --
 -- Pass 'id' for defaults; each modifier documents its own default.
 --
@@ -686,8 +712,9 @@ findEitherChunkedIn f roots =
 
 -- | Like 'findEither' but output a stream of lists of paths (chunks) rather
 -- than a single path, which is faster. A 'Left' chunk holds directories only
--- and a 'Right' chunk all other entries. A symbolic link is in a 'Right' chunk
--- unless it is followed with 'followSymlinks'. Chunks are never empty.
+-- and a 'Right' chunk all other entries. A symbolic link to a directory is in
+-- a 'Right' chunk unless it is followed ('followSymlinks',
+-- 'followRootSymlink', 'followNonRootSymlinks'). Chunks are never empty.
 --
 -- Pass 'id' for defaults; each modifier documents its own default.
 --

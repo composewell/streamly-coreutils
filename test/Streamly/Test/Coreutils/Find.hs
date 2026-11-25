@@ -54,6 +54,7 @@ import Streamly.Coreutils.Find
     , traversal
 #if !defined(CABAL_OS_WINDOWS)
     , findByteChunked
+    , followNonRootSymlinks
     , followRootSymlink
     , followSymlinks
 #endif
@@ -446,6 +447,68 @@ rootSpec =
                         ]
                     ys <- run (followRootSymlink True) link
                     filter (isUnder (link </> "link1")) ys `shouldBe` []
+
+            it ("follows only below the root with followRootSymlink False"
+                ++ " . followSymlinks True") $
+                withTempDir $ \root -> do
+                    makeFixture root
+                    createDirectoryLink "a" (root </> "link")
+                    let link = root </> "link"
+                        opts = followRootSymlink False . followSymlinks True
+                    run opts link `shouldReturn` [link]
+                    xs <- run opts root
+                    any (isUnder link) xs `shouldBe` True
+
+            it "follows only below the root with followNonRootSymlinks True" $
+                withTempDir $ \root -> do
+                    makeFixture root
+                    createDirectoryLink "a" (root </> "link")
+                    let link = root </> "link"
+                        opts = followNonRootSymlinks True
+                    run opts link `shouldReturn` [link]
+                    xs <- run opts root
+                    any (isUnder link) xs `shouldBe` True
+
+            -- Each axis modifier sets one field, so the order of the two
+            -- does not matter.
+            it "followRootSymlink and followNonRootSymlinks commute" $
+                withTempDir $ \root -> do
+                    makeFixture root
+                    createDirectoryLink "a" (root </> "link")
+                    createDirectoryLink "a1" (root </> "a" </> "link1")
+                    let link = root </> "link"
+                    forM_ [(r, n) | r <- [False, True], n <- [False, True]]
+                        $ \(r, n) -> do
+                            xs <- run
+                                (followRootSymlink r . followNonRootSymlinks n)
+                                link
+                            ys <- run
+                                (followNonRootSymlinks n . followRootSymlink r)
+                                link
+                            sort xs `shouldBe` sort ys
+
+            it ("followRootSymlink True . followNonRootSymlinks True is"
+                ++ " followSymlinks True") $
+                withTempDir $ \root -> do
+                    makeFixture root
+                    createDirectoryLink "a" (root </> "link")
+                    createDirectoryLink "a1" (root </> "a" </> "link1")
+                    let link = root </> "link"
+                    xs <- run
+                        (followRootSymlink True . followNonRootSymlinks True)
+                        link
+                    ys <- run (followSymlinks True) link
+                    sort xs `shouldBe` sort ys
+                    any (isUnder (link </> "link1")) xs `shouldBe` True
+
+            it ("follows no symlink with followSymlinks False"
+                ++ " . followRootSymlink True") $
+                withTempDir $ \root -> do
+                    makeFixture root
+                    createDirectoryLink "a" (root </> "link")
+                    let link = root </> "link"
+                        opts = followSymlinks False . followRootSymlink True
+                    run opts link `shouldReturn` [link]
 #endif
 
 main :: IO ()
