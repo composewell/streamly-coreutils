@@ -21,7 +21,7 @@
 -- >> find (minDepth 1 . maxDepth 1) dir    -- find dir -mindepth 1 -maxdepth 1
 -- >> find (followSymlinks True) dir        -- find -L dir
 -- >> find (followRootSymlink True) dir     -- find -H dir
--- >> find (parallel True) dir             -- unordered, concurrent traversal
+-- >> find (parallel id) dir               -- unordered, concurrent traversal
 -- >> find (traversal BreadthFirst . groupByDirectory True) dir -- level order
 --
 -- Distinguish files and directories:
@@ -76,7 +76,9 @@ module Streamly.Coreutils.Find
     , traversal
     , groupByDirectory
     , descendLastChildFirst
+    , ParallelOptions
     , parallel
+    , serial
     , ordered
     , followSymlinks
     , followRootSymlink
@@ -89,12 +91,12 @@ where
 
 import Data.Bifunctor (bimap)
 import Data.List (intercalate)
-#if !MIN_VERSION_streamly(0,12,0)
-import Data.Maybe (fromMaybe)
-#endif
+import Data.Maybe
+    ( fromMaybe
 #if !defined(CABAL_OS_WINDOWS)
-import Data.Maybe (isJust)
+    , isJust
 #endif
+    )
 import Foreign.C.Error (eNOENT)
 import GHC.IO.Exception (IOErrorType(UnsupportedOperation))
 import Streamly.Data.Stream.Prelude (Stream)
@@ -161,9 +163,9 @@ import Streamly.Coreutils.FileTest (isDir, pathExists, test, testl)
 --   > groupByDirectory True . descendLastChildFirst True   264   264   154
 --   > traversal BreadthFirst . groupByDirectory True       274   264   154
 --   > StreamK interleave (dropped)                         304   194   154
---   > parallel True                                        174   124    94
---   > traversal BreadthFirst . parallel True               224   134    94
---   > parallel True . ordered True                         234   174   154
+--   > parallel id                                          174   124    94
+--   > traversal BreadthFirst . parallel id                 224   134    94
+--   > parallel (ordered True)                              234   174   154
 --
 -- * The default traversal uses (StreamK.concatIterateWith StreamK.append).
 --   Stream.concatIterate gives the same order but took 274, 264 and 154 ms; it
@@ -195,7 +197,7 @@ import Streamly.Coreutils.FileTest (isDir, pathExists, test, testl)
 -- * StreamK.mergeIterateWith StreamK.interleave was dropped. It merges the
 --   streams pairwise in a balanced tree, so the output is not a useful
 --   order, it keeps the partly read directories open and it was the
---   slowest traversal. (traversal BreadthFirst . parallel True) is a better
+--   slowest traversal. (traversal BreadthFirst . parallel id) is a better
 --   alternative.
 --
 -- * For the unordered parallel traversals, "depth first" and "breadth
@@ -249,6 +251,14 @@ data Traversal =
       -- directory open; a very wide tree can exceed the open file limit.
       -- Without 'groupByDirectory', implemented only with 'parallel'.
 
+-- | Options for a parallel traversal, set with 'parallel'.
+newtype ParallelOptions = ParallelOptions
+    { parallelOrdered :: Bool
+    }
+
+defaultParallelOptions :: ParallelOptions
+defaultParallelOptions = ParallelOptions {parallelOrdered = False}
+
 -- | Options for the find functions. Modify the defaults with the modifier
 -- functions. When two modifiers set the same option, the one applied last,
 -- the leftmost in a composition with @(.)@, takes effect.
@@ -277,8 +287,7 @@ data FindOptions = FindOptions
     { findTraversal :: Traversal
     , findGroupByDirectory :: Bool
     , findDescendLastChildFirst :: Bool
-    , findParallel :: Bool
-    , findOrdered :: Bool
+    , findParallel :: Maybe ParallelOptions
     , findFollowRootSymlink :: Bool
     , findFollowNonRootSymlinks :: Bool
     , findMinDepth :: Int
@@ -292,8 +301,7 @@ defaultOptions =
         { findTraversal = DepthFirst
         , findGroupByDirectory = False
         , findDescendLastChildFirst = False
-        , findParallel = False
-        , findOrdered = False
+        , findParallel = Nothing
         , findFollowRootSymlink = False
         , findFollowNonRootSymlinks = False
         , findMinDepth = 0
@@ -377,19 +385,37 @@ descendLastChildFirst x cfg = cfg {findDescendLastChildFirst = x}
 -- subtree does not delay the others. Not implemented with
 -- 'groupByDirectory'.
 --
--- Default (without this modifier): False, one directory is read at a time.
-parallel :: Bool -> FindOptions -> FindOptions
-parallel x cfg = cfg {findParallel = x}
+-- @f@ modifies the current parallel options, or the defaults if the
+-- traversal is serial, so @parallel f . parallel g@ is the same as
+-- @parallel (f . g)@. To start from the defaults, apply 'serial' first:
+-- @parallel f . serial@. Pass 'id' for the default parallel options; each
+-- parallel option documents its own default.
+--
+-- Default (without this modifier): one directory is read at a time.
+parallel ::
+    (ParallelOptions -> ParallelOptions) -> FindOptions -> FindOptions
+parallel f cfg =
+    cfg
+        { findParallel =
+            Just (f (fromMaybe defaultParallelOptions (findParallel cfg)))
+        }
 
--- | With 'parallel', output the entries in the order of the serial
--- traversal. Implemented for 'DepthFirst' only. Has no effect on a serial
--- traversal. For the example tree in 'FindOptions':
+-- | Read one directory at a time. Undoes 'parallel' and discards its
+-- options.
 --
--- * @parallel True . ordered True@: 1, 2, 4, 8, 5, 3, 6, 9, 7
+-- Default (without this modifier): one directory is read at a time.
+serial :: FindOptions -> FindOptions
+serial cfg = cfg {findParallel = Nothing}
+
+-- | Output the entries in the order of the serial traversal. Implemented
+-- for 'DepthFirst' only. For the example tree in 'FindOptions':
 --
--- Default (without this modifier): False.
-ordered :: Bool -> FindOptions -> FindOptions
-ordered x cfg = cfg {findOrdered = x}
+-- * @parallel (ordered True)@: 1, 2, 4, 8, 5, 3, 6, 9, 7
+--
+-- Default (without this modifier): False, the entries are output in the
+-- order they are read.
+ordered :: Bool -> ParallelOptions -> ParallelOptions
+ordered x cfg = cfg {parallelOrdered = x}
 
 -- | Descend into the root (starting point) if it is a symbolic link to a
 -- directory, like @find -H@. Does not change whether the symbolic links
@@ -510,11 +536,12 @@ traversalName opts =
             (False, _) -> "interleaved"
             (True, False) -> "grouped by directory"
             (True, True) -> "grouped by directory, last child first"
-        , if not (findParallel opts)
-          then "serial"
-          else if findOrdered opts
-          then "parallel ordered"
-          else "parallel unordered"
+        , case findParallel opts of
+            Nothing -> "serial"
+            Just p ->
+                if parallelOrdered p
+                then "parallel ordered"
+                else "parallel unordered"
         ]
 
 -- | Expand a tree from the given roots using @next@ to produce the children
@@ -526,31 +553,33 @@ iterateWith ::
     -> (a -> Maybe (Stream IO a))
     -> Stream IO a
     -> Stream IO a
-iterateWith opts next
-    | findParallel opts =
-        case (findTraversal opts, batching opts, findOrdered opts) of
-            (DepthFirst, (False, False), False) ->
-                Stream.parConcatIterate id parNext
-            (BreadthFirst, (False, False), False) ->
-                Stream.parConcatIterate (Stream.interleaved True) parNext
-            (DepthFirst, (False, False), True) ->
-                Stream.parConcatIterate (Stream.ordered True) parNext
-            _ -> unsupported
-    | otherwise =
-        case (findTraversal opts, batching opts) of
-            -- Slower than the StreamK append, see the design notes.
-            -- (DepthFirst, (False, False)) -> Stream.concatIterate next
-            (DepthFirst, (False, False)) ->
-                viaK (StreamK.concatIterateWith StreamK.append)
+iterateWith opts next =
+    case findParallel opts of
+        Just p ->
+            case (findTraversal opts, batching opts, parallelOrdered p) of
+                (DepthFirst, (False, False), False) ->
+                    Stream.parConcatIterate id parNext
+                (BreadthFirst, (False, False), False) ->
+                    Stream.parConcatIterate (Stream.interleaved True) parNext
+                (DepthFirst, (False, False), True) ->
+                    Stream.parConcatIterate (Stream.ordered True) parNext
+                _ -> unsupported
+        Nothing ->
+            case (findTraversal opts, batching opts) of
+                -- Slower than the StreamK append, see the design notes.
+                -- (DepthFirst, (False, False)) -> Stream.concatIterate next
+                (DepthFirst, (False, False)) ->
+                    viaK (StreamK.concatIterateWith StreamK.append)
 #if MIN_VERSION_streamly_core(0,4,0)
-            (DepthFirst, (True, False)) -> Stream.wideDfsConcatIterate next
-            (DepthFirst, (True, True)) -> Stream.wideDfsConcatIterateRev next
-            (BreadthFirst, (True, True)) -> Stream.bfsConcatIterateRev next
+                (DepthFirst, (True, False)) -> Stream.wideDfsConcatIterate next
+                (DepthFirst, (True, True)) ->
+                    Stream.wideDfsConcatIterateRev next
+                (BreadthFirst, (True, True)) -> Stream.bfsConcatIterateRev next
 #else
-            (DepthFirst, (True, True)) -> Stream.altBfsConcatIterate next
+                (DepthFirst, (True, True)) -> Stream.altBfsConcatIterate next
 #endif
-            (BreadthFirst, (True, False)) -> Stream.bfsConcatIterate next
-            _ -> unsupported
+                (BreadthFirst, (True, False)) -> Stream.bfsConcatIterate next
+                _ -> unsupported
 
     where
 

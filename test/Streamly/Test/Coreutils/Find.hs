@@ -51,6 +51,7 @@ import Streamly.Coreutils.Find
     , minDepth
     , ordered
     , parallel
+    , serial
     , traversal
 #if !defined(CABAL_OS_WINDOWS)
     , findByteChunked
@@ -215,6 +216,10 @@ traversals =
     [ (id, "id", Just isDfs)
 #if MIN_VERSION_streamly_core(0,4,0)
     , (groupByDirectory True, "groupByDirectory True", Just isWideDfs)
+    , ( serial . groupByDirectory True . parallel id
+      , "serial . groupByDirectory True . parallel id"
+      , Just isWideDfs
+      )
 #endif
     , ( groupByDirectory True . descendLastChildFirst True
       , "groupByDirectory True . descendLastChildFirst True"
@@ -229,8 +234,8 @@ traversals =
       , "groupByDirectory False . descendLastChildFirst True"
       , Just isDfs
       )
-    , ( parallel True . descendLastChildFirst True
-      , "parallel True . descendLastChildFirst True"
+    , ( parallel id . descendLastChildFirst True
+      , "parallel id . descendLastChildFirst True"
       , Nothing
       )
     , ( traversal BreadthFirst . groupByDirectory True
@@ -246,14 +251,33 @@ traversals =
       , Just isBfs
       )
 #endif
-    , (parallel True, "parallel True", Nothing)
-    , ( traversal BreadthFirst . parallel True
-      , "traversal BreadthFirst . parallel True"
+    , (parallel id, "parallel id", Nothing)
+    , ( traversal BreadthFirst . parallel id
+      , "traversal BreadthFirst . parallel id"
       , Nothing
       )
-    , ( parallel True . ordered True
-      , "parallel True . ordered True"
+    , (parallel (ordered True), "parallel (ordered True)", Just isDfs)
+    , ( parallel id . parallel (ordered True)
+      , "parallel id . parallel (ordered True)"
       , Just isDfs
+      )
+    , ( traversal BreadthFirst
+          . parallel (ordered False) . parallel (ordered True)
+      , "traversal BreadthFirst"
+          ++ " . parallel (ordered False) . parallel (ordered True)"
+      , Nothing
+      )
+    , ( traversal BreadthFirst
+          . parallel id . serial . parallel (ordered True)
+      , "traversal BreadthFirst"
+          ++ " . parallel id . serial . parallel (ordered True)"
+      , Nothing
+      )
+    , ( traversal BreadthFirst . groupByDirectory True
+          . serial . parallel id
+      , "traversal BreadthFirst . groupByDirectory True"
+          ++ " . serial . parallel id"
+      , Just isBfs
       )
     ]
 
@@ -297,14 +321,17 @@ traversalSpec (f, name, order) =
 unsupported :: [(Options, String)]
 unsupported =
     [ (traversal BreadthFirst, "traversal BreadthFirst")
-    , ( parallel True . groupByDirectory True . descendLastChildFirst True
-      , "parallel True . groupByDirectory True . descendLastChildFirst True"
+    , ( parallel id . groupByDirectory True . descendLastChildFirst True
+      , "parallel id . groupByDirectory True . descendLastChildFirst True"
       )
-    , ( parallel True . groupByDirectory True
-      , "parallel True . groupByDirectory True"
+    , ( parallel id . groupByDirectory True
+      , "parallel id . groupByDirectory True"
       )
-    , ( traversal BreadthFirst . parallel True . ordered True
-      , "traversal BreadthFirst . parallel True . ordered True"
+    , ( traversal BreadthFirst . parallel (ordered True)
+      , "traversal BreadthFirst . parallel (ordered True)"
+      )
+    , ( traversal BreadthFirst . parallel id . parallel (ordered True)
+      , "traversal BreadthFirst . parallel id . parallel (ordered True)"
       )
     ]
 
@@ -347,8 +374,8 @@ depthSpec =
                         `shouldThrow` isDoesNotExistError
             it "negative depths are 0" $
                 check (minDepth (-1) . maxDepth (-1)) 0 0
-            it "with parallel True" $
-                check (minDepth 1 . maxDepth 2 . parallel True) 1 2
+            it "with parallel id" $
+                check (minDepth 1 . maxDepth 2 . parallel id) 1 2
 
 maxResultsSpec :: Spec
 maxResultsSpec =

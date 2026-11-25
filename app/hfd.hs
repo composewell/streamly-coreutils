@@ -38,6 +38,7 @@ import Streamly.Coreutils.Find
     , minDepth
     , ordered
     , parallel
+    , serial
     , traversal
     )
 
@@ -89,7 +90,9 @@ configParser =
                 (long "parallel" <> help "Read directories concurrently")
         <*> OA.switch
                 (long "ordered"
-                    <> help "With --parallel, keep the serial order")
+                    <> help
+                        ("Read directories concurrently, keep the serial"
+                            ++ " order, implies --parallel"))
         <*> OA.switch
                 (OA.short 'L'
                     <> long "follow"
@@ -116,11 +119,17 @@ findOptions cfg =
     . maybe id maxDepth (cfgMaxDepth cfg)
     . maybe id minDepth (cfgMinDepth cfg)
     . followSymlinks (cfgFollowSymlinks cfg)
-    . ordered (cfgOrdered cfg)
-    . parallel (cfgParallel cfg)
+    . concurrency
     . descendLastChildFirst (cfgDescendLastChildFirst cfg)
     . groupByDirectory (cfgGroupByDirectory cfg)
     . traversal (cfgTraversal cfg)
+
+    where
+
+    concurrency
+        | cfgParallel cfg || cfgOrdered cfg =
+            parallel (ordered (cfgOrdered cfg))
+        | otherwise = serial
 
 main :: IO ()
 main = do

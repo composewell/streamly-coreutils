@@ -28,7 +28,7 @@ shell, or instead of assembling the same behaviour from `directory`,
   even with a serial traversal (see the table below).
 * Where a utility's work can be done concurrently, it is, or will be in a
   later release. `find` already has concurrent traversals, which read
-  several directories at the same time: `find (parallel True)`
+  several directories at the same time: `find (parallel id)`
   instead of `find id`. Other utilities that walk a directory tree, such as
   recursive `ls` and `rm`, will get concurrent versions. The results are
   streams, so your own processing of them can be made concurrent too,
@@ -65,7 +65,7 @@ main = do
 
     -- find src -type f -size +10k | wc -l
     -- with directories read concurrently
-    n <- find (parallel True) [path|src|]
+    n <- find (parallel id) [path|src|]
         & Stream.filterM (\p -> test p (isFile `and_` size (> 10240)))
         & Stream.fold Fold.length
     print n
@@ -116,8 +116,9 @@ included in this package. Build it with `cabal build -f hfd hfd`.
 (`DepthFirst`, the GNU `find` order and the default, or `BreadthFirst`),
 `groupByDirectory` (output the entries of each directory together),
 `descendLastChildFirst` (with `groupByDirectory`, descend into the
-subdirectories last first), `parallel` (read directories concurrently) and `ordered` (with
-`parallel`, output in the serial order). For example,
+subdirectories last first) and `parallel` (read directories
+concurrently). `parallel` takes a modifier of its own options, e.g.
+`parallel (ordered True)` to output in the serial order. For example,
 `find (traversal BreadthFirst . groupByDirectory True)` lists the tree
 level by level. Streamly's stream combinators make each traversal a few lines of
 code, so other variants can be added the same way.
