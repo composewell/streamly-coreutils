@@ -75,7 +75,7 @@ module Streamly.Coreutils.Find
     , Traversal (..)
     , traversal
     , groupByDirectory
-    , reverseSiblings
+    , descendLastChildFirst
     , parallel
     , ordered
     , followSymlinks
@@ -155,14 +155,14 @@ import Streamly.Coreutils.FileTest (isDir, pathExists, test, testl)
 --   streamly-examples ListDir example, in ms, for find, findChunked and
 --   findByteChunked. Rust fd (concurrent) took 150 ms.
 --
---   > Traversal options                                find  chunked  bytes
---   > id                                               204   164      154
---   > groupByDirectory True . reverseSiblings True     264   264      154
---   > traversal BreadthFirst . groupByDirectory True   274   264      154
---   > StreamK interleave (dropped)                     304   194      154
---   > parallel True                                    174   124       94
---   > traversal BreadthFirst . parallel True           224   134       94
---   > parallel True . ordered True                     234   174      154
+--   > Traversal options                                   find chunk bytes
+--   > id                                                   204   164   154
+--   > groupByDirectory True . descendLastChildFirst True   264   264   154
+--   > traversal BreadthFirst . groupByDirectory True       274   264   154
+--   > StreamK interleave (dropped)                         304   194   154
+--   > parallel True                                        174   124    94
+--   > traversal BreadthFirst . parallel True               224   134    94
+--   > parallel True . ordered True                         234   174   154
 --
 -- * The default traversal uses (StreamK.concatIterateWith StreamK.append).
 --   Stream.concatIterate gives the same order but took 274, 264 and 154 ms; it
@@ -172,8 +172,8 @@ import Streamly.Coreutils.FileTest (isDir, pathExists, test, testl)
 --   traversal notes in the streamly repository
 --   (docs/Developer/tree-traversal.md). The axes are: expansion order
 --   (traversal), batching (groupByDirectory), sibling order
---   (reverseSiblings) and concurrency (parallel, ordered). Earlier we used
---   a one constructor per traversal scheme, each name combining several
+--   (descendLastChildFirst) and concurrency (parallel, ordered). Earlier we
+--   used a one constructor per traversal scheme, each name combining several
 --   choices (WideDepthFirstReverse, DepthFirstParallelOrdered), it was
 --   replaced because adding the remaining orders blew up the constructors.
 --   Not every combination of axes has a corresponding streamly combinator;
@@ -239,8 +239,8 @@ data Traversal =
 -- functions.
 --
 -- The traversal options ('traversal', 'groupByDirectory',
--- 'reverseSiblings', 'parallel', 'ordered') choose the order in which the
--- tree is visited. A directory is listed before its contents in every
+-- 'descendLastChildFirst', 'parallel', 'ordered') choose the order in which
+-- the tree is visited. A directory is listed before its contents in every
 -- order. Each traversal option documents its output order for the
 -- following example tree, with the entries of each directory returned by
 -- the operating system in the order shown:
@@ -261,7 +261,7 @@ data Traversal =
 data FindOptions = FindOptions
     { findTraversal :: Traversal
     , findGroupByDirectory :: Bool
-    , findReverseSiblings :: Bool
+    , findDescendLastChildFirst :: Bool
     , findParallel :: Bool
     , findOrdered :: Bool
     , findFollowSymlinks :: Bool
@@ -276,7 +276,7 @@ defaultOptions =
     FindOptions
         { findTraversal = DepthFirst
         , findGroupByDirectory = False
-        , findReverseSiblings = False
+        , findDescendLastChildFirst = False
         , findParallel = False
         , findOrdered = False
         , findFollowSymlinks = False
@@ -314,28 +314,30 @@ traversal t cfg = cfg {findTraversal = t}
 -- * @traversal BreadthFirst . groupByDirectory True@:
 --   1, 2, 3, 4, 5, 6, 7, 8, 9
 --
--- @groupByDirectory True@ with 'DepthFirst' and without 'reverseSiblings'
--- needs streamly-core 0.4.
+-- @groupByDirectory True@ with 'DepthFirst' and without
+-- 'descendLastChildFirst' needs streamly-core 0.4.
 --
 -- Default (without this modifier): False, a subdirectory is read as soon as
 -- it is found, and the rest of its parent directory after it.
 groupByDirectory :: Bool -> FindOptions -> FindOptions
 groupByDirectory x cfg = cfg {findGroupByDirectory = x}
 
--- | Read the subdirectories of a directory in the reverse of the order they
--- were found. Faster than the forward order. For the example tree in
--- 'FindOptions':
+-- | Descend into the subdirectories of a directory in the reverse of the
+-- order they were found. The entries of each directory are still output in
+-- the order they were found. Faster than the forward order. For the example
+-- tree in 'FindOptions':
 --
--- * @groupByDirectory True . reverseSiblings True@: 1, 2, 3, 6, 7, 9, 4, 5, 8
--- * @traversal BreadthFirst . groupByDirectory True . reverseSiblings True@:
---   1, 2, 3, 6, 7, 4, 5, 8, 9
+-- * @groupByDirectory True . descendLastChildFirst True@:
+--   1, 2, 3, 6, 7, 9, 4, 5, 8
+-- * @traversal BreadthFirst . groupByDirectory True
+--   . descendLastChildFirst True@: 1, 2, 3, 6, 7, 4, 5, 8, 9
 --
 -- Supported only with 'groupByDirectory'. With 'BreadthFirst', needs
 -- streamly-core 0.4.
 --
 -- Default (without this modifier): False, the order they were found.
-reverseSiblings :: Bool -> FindOptions -> FindOptions
-reverseSiblings x cfg = cfg {findReverseSiblings = x}
+descendLastChildFirst :: Bool -> FindOptions -> FindOptions
+descendLastChildFirst x cfg = cfg {findDescendLastChildFirst = x}
 
 -- | Read directories concurrently. Entries are output as soon as they are
 -- read, so the output order is not deterministic, unless 'ordered'. With
@@ -439,7 +441,9 @@ traversalName opts =
         , if findGroupByDirectory opts
           then "grouped by directory"
           else "interleaved"
-        , if findReverseSiblings opts then "reverse siblings" else "forward"
+        , if findDescendLastChildFirst opts
+          then "last child first"
+          else "first child first"
         , if not (findParallel opts)
           then "serial"
           else if findOrdered opts
@@ -484,7 +488,7 @@ iterateWith opts next
 
     where
 
-    batching = (findGroupByDirectory opts, findReverseSiblings opts)
+    batching = (findGroupByDirectory opts, findDescendLastChildFirst opts)
 
     unsupported _ =
         Stream.fromEffect

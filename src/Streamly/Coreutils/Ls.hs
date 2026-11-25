@@ -139,7 +139,7 @@ findTraversal :: Traversal -> FindOptions -> FindOptions
 findTraversal t =
     case t of
         WideDepthFirstReverse ->
-            Find.groupByDirectory True . Find.reverseSiblings True
+            Find.groupByDirectory True . Find.descendLastChildFirst True
         DepthFirst -> id
         BreadthFirst ->
             Find.traversal Find.BreadthFirst . Find.groupByDirectory True

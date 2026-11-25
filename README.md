@@ -115,8 +115,8 @@ included in this package. Build it with `cabal build -f hfd hfd`.
 `find` takes one modifier per traversal choice: `traversal`
 (`DepthFirst`, the GNU `find` order and the default, or `BreadthFirst`),
 `groupByDirectory` (output the entries of each directory together),
-`reverseSiblings` (with `groupByDirectory`, read the subdirectories last
-first), `parallel` (read directories concurrently) and `ordered` (with
+`descendLastChildFirst` (with `groupByDirectory`, descend into the
+subdirectories last first), `parallel` (read directories concurrently) and `ordered` (with
 `parallel`, output in the serial order). For example,
 `find (traversal BreadthFirst . groupByDirectory True)` lists the tree
 level by level. Streamly's stream combinators make each traversal a few lines of

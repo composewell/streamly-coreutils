@@ -40,6 +40,7 @@ import Data.Char (chr)
 import Streamly.Coreutils.Find
     ( FindOptions
     , Traversal(..)
+    , descendLastChildFirst
     , groupByDirectory
     , find
     , findChunked
@@ -50,7 +51,6 @@ import Streamly.Coreutils.Find
     , minDepth
     , ordered
     , parallel
-    , reverseSiblings
     , traversal
 #if !defined(CABAL_OS_WINDOWS)
     , findByteChunked
@@ -215,8 +215,8 @@ traversals =
 #if MIN_VERSION_streamly_core(0,4,0)
     , (groupByDirectory True, "groupByDirectory True", Just isWideDfs)
 #endif
-    , ( groupByDirectory True . reverseSiblings True
-      , "groupByDirectory True . reverseSiblings True"
+    , ( groupByDirectory True . descendLastChildFirst True
+      , "groupByDirectory True . descendLastChildFirst True"
       , Just isWideDfs
       )
     , ( traversal BreadthFirst . groupByDirectory True
@@ -224,8 +224,11 @@ traversals =
       , Just isBfs
       )
 #if MIN_VERSION_streamly_core(0,4,0)
-    , ( traversal BreadthFirst . groupByDirectory True . reverseSiblings True
-      , "traversal BreadthFirst . groupByDirectory True . reverseSiblings True"
+    , ( traversal BreadthFirst
+            . groupByDirectory True
+            . descendLastChildFirst True
+      , "traversal BreadthFirst . groupByDirectory True"
+            ++ " . descendLastChildFirst True"
       , Just isBfs
       )
 #endif
@@ -280,7 +283,7 @@ traversalSpec (f, name, order) =
 unsupported :: [(Options, String)]
 unsupported =
     [ (traversal BreadthFirst, "traversal BreadthFirst")
-    , (reverseSiblings True, "reverseSiblings True")
+    , (descendLastChildFirst True, "descendLastChildFirst True")
     , ( parallel True . groupByDirectory True
       , "parallel True . groupByDirectory True"
       )
