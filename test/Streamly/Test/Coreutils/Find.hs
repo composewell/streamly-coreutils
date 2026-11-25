@@ -40,7 +40,7 @@ import Data.Char (chr)
 import Streamly.Coreutils.Find
     ( FindOptions
     , Traversal(..)
-    , batched
+    , groupByDirectory
     , find
     , findChunked
     , findEither
@@ -213,19 +213,19 @@ traversals :: [(Options, String, Maybe Order)]
 traversals =
     [ (id, "id", Just isDfs)
 #if MIN_VERSION_streamly_core(0,4,0)
-    , (batched True, "batched True", Just isWideDfs)
+    , (groupByDirectory True, "groupByDirectory True", Just isWideDfs)
 #endif
-    , ( batched True . reverseSiblings True
-      , "batched True . reverseSiblings True"
+    , ( groupByDirectory True . reverseSiblings True
+      , "groupByDirectory True . reverseSiblings True"
       , Just isWideDfs
       )
-    , ( traversal BreadthFirst . batched True
-      , "traversal BreadthFirst . batched True"
+    , ( traversal BreadthFirst . groupByDirectory True
+      , "traversal BreadthFirst . groupByDirectory True"
       , Just isBfs
       )
 #if MIN_VERSION_streamly_core(0,4,0)
-    , ( traversal BreadthFirst . batched True . reverseSiblings True
-      , "traversal BreadthFirst . batched True . reverseSiblings True"
+    , ( traversal BreadthFirst . groupByDirectory True . reverseSiblings True
+      , "traversal BreadthFirst . groupByDirectory True . reverseSiblings True"
       , Just isBfs
       )
 #endif
@@ -281,7 +281,9 @@ unsupported :: [(Options, String)]
 unsupported =
     [ (traversal BreadthFirst, "traversal BreadthFirst")
     , (reverseSiblings True, "reverseSiblings True")
-    , (parallel True . batched True, "parallel True . batched True")
+    , ( parallel True . groupByDirectory True
+      , "parallel True . groupByDirectory True"
+      )
     , ( traversal BreadthFirst . parallel True . ordered True
       , "traversal BreadthFirst . parallel True . ordered True"
       )

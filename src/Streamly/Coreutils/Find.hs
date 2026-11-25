@@ -22,7 +22,7 @@
 -- >> find (followSymlinks True) dir        -- find -L dir
 -- >> find (followRootSymlink True) dir     -- find -H dir
 -- >> find (parallel True) dir             -- unordered, concurrent traversal
--- >> find (traversal BreadthFirst . batched True) dir  -- level by level
+-- >> find (traversal BreadthFirst . groupByDirectory True) dir -- level order
 --
 -- Distinguish files and directories:
 --
@@ -74,7 +74,7 @@ module Streamly.Coreutils.Find
     , FindOptions
     , Traversal (..)
     , traversal
-    , batched
+    , groupByDirectory
     , reverseSiblings
     , parallel
     , ordered
@@ -152,16 +152,17 @@ import Streamly.Coreutils.FileTest (isDir, pathExists, test, testl)
 -- = Design notes
 --
 -- * Timings of listing a sample tree with each traversal, from the
---   streamly-examples ListDir example. Rust fd (concurrent) took 150 ms.
+--   streamly-examples ListDir example, in ms, for find, findChunked and
+--   findByteChunked. Rust fd (concurrent) took 150 ms.
 --
---   > Traversal options                         find  findChunked  ByteChunked
---   > id                                        204   164          154
---   > batched True . reverseSiblings True       264   264          154
---   > traversal BreadthFirst . batched True     274   264          154
---   > StreamK interleave (dropped)              304   194          154
---   > parallel True                             174   124           94
---   > traversal BreadthFirst . parallel True    224   134           94
---   > parallel True . ordered True              234   174          154
+--   > Traversal options                                find  chunked  bytes
+--   > id                                               204   164      154
+--   > groupByDirectory True . reverseSiblings True     264   264      154
+--   > traversal BreadthFirst . groupByDirectory True   274   264      154
+--   > StreamK interleave (dropped)                     304   194      154
+--   > parallel True                                    174   124       94
+--   > traversal BreadthFirst . parallel True           224   134       94
+--   > parallel True . ordered True                     234   174      154
 --
 -- * The default traversal uses (StreamK.concatIterateWith StreamK.append).
 --   Stream.concatIterate gives the same order but took 274, 264 and 154 ms; it
@@ -170,14 +171,14 @@ import Streamly.Coreutils.FileTest (isDir, pathExists, test, testl)
 -- * The traversal options are based on the axes described in the tree
 --   traversal notes in the streamly repository
 --   (docs/Developer/tree-traversal.md). The axes are: expansion order
---   (traversal), batching (batched), sibling order (reverseSiblings) and
---   concurrency (parallel, ordered). Earlier we used a one constructor per
---   traversal scheme, each name combining several choices
---   (WideDepthFirstReverse, DepthFirstParallelOrdered), it was replaced
---   because adding the remaining orders blew up the constructors. Not every
---   combination of axes has a corresponding streamly combinator; iterateWith
---   maps the implemented ones and the others raise an UnsupportedOperation
---   exception when the stream runs.
+--   (traversal), batching (groupByDirectory), sibling order
+--   (reverseSiblings) and concurrency (parallel, ordered). Earlier we used
+--   a one constructor per traversal scheme, each name combining several
+--   choices (WideDepthFirstReverse, DepthFirstParallelOrdered), it was
+--   replaced because adding the remaining orders blew up the constructors.
+--   Not every combination of axes has a corresponding streamly combinator;
+--   iterateWith maps the implemented ones and the others raise an
+--   UnsupportedOperation exception when the stream runs.
 --
 -- * Post order (find -depth), the remaining axis, is not exported: no
 --   streamly combinator implements it yet.
@@ -226,8 +227,8 @@ data Traversal =
       DepthFirst
       -- ^ Depth first: all the directories under a directory are read
       -- before the next directory at the same depth. Keeps the
-      -- directories on the current path open, unless 'batched'; a very
-      -- deep tree can exceed the open file limit.
+      -- directories on the current path open, unless 'groupByDirectory';
+      -- a very deep tree can exceed the open file limit.
     | BreadthFirst
       -- ^ Breadth first: all the directories at one depth are read before
       -- any directory at the next depth. With 'parallel', the directories
@@ -237,12 +238,12 @@ data Traversal =
 -- | Options for the find functions. Modify the defaults with the modifier
 -- functions.
 --
--- The traversal options ('traversal', 'batched', 'reverseSiblings',
--- 'parallel', 'ordered') choose the order in which the tree is visited. A
--- directory is listed before its contents in every order. Each traversal
--- option documents its output order for the following example tree, with
--- the entries of each directory returned by the operating system in the
--- order shown:
+-- The traversal options ('traversal', 'groupByDirectory',
+-- 'reverseSiblings', 'parallel', 'ordered') choose the order in which the
+-- tree is visited. A directory is listed before its contents in every
+-- order. Each traversal option documents its output order for the
+-- following example tree, with the entries of each directory returned by
+-- the operating system in the order shown:
 --
 -- > 1
 -- > |-- 2
@@ -259,7 +260,7 @@ data Traversal =
 -- when it runs.
 data FindOptions = FindOptions
     { findTraversal :: Traversal
-    , findBatched :: Bool
+    , findGroupByDirectory :: Bool
     , findReverseSiblings :: Bool
     , findParallel :: Bool
     , findOrdered :: Bool
@@ -274,7 +275,7 @@ defaultOptions :: FindOptions
 defaultOptions =
     FindOptions
         { findTraversal = DepthFirst
-        , findBatched = False
+        , findGroupByDirectory = False
         , findReverseSiblings = False
         , findParallel = False
         , findOrdered = False
@@ -285,43 +286,52 @@ defaultOptions =
         , findMaxResults = Nothing
         }
 
--- | Traverse the directory tree depth first or breadth first. Serial
--- 'BreadthFirst' needs @batched True@. For the example tree in
--- 'FindOptions':
+-- | Traverse the directory tree depth first or breadth first. For the
+-- example tree in 'FindOptions':
 --
--- * @traversal BreadthFirst . batched True@: 1, 2, 3, 4, 5, 6, 7, 8, 9
+-- * @traversal DepthFirst@: 1, 2, 4, 8, 5, 3, 6, 9, 7
+-- * @traversal BreadthFirst . groupByDirectory True@:
+--   1, 2, 3, 4, 5, 6, 7, 8, 9
 --
--- Default (without this modifier): 'DepthFirst', the order of GNU @find@,
--- 1, 2, 4, 8, 5, 3, 6, 9, 7 for the example tree.
+-- Default (without this modifier): 'DepthFirst', the order of GNU @find@.
 traversal :: Traversal -> FindOptions -> FindOptions
 traversal t cfg = cfg {findTraversal = t}
 
--- | Read a directory to the end before reading any other directory, and
--- output all its entries together. Keeps one directory open at a time, and
--- the directories not yet read in memory: those along the current path for
--- 'DepthFirst', those of the next level for 'BreadthFirst'. For the
--- example tree in 'FindOptions':
+-- | Output all the entries of a directory together: read a directory fully
+-- before reading any other directory.
 --
--- * @batched True@: 1, 2, 3, 4, 5, 8, 6, 7, 9
--- * @traversal BreadthFirst . batched True@: 1, 2, 3, 4, 5, 6, 7, 8, 9
+-- Only one directory is open at a time. The paths of the subdirectories
+-- found but not yet read are kept in memory. With 'DepthFirst', these are
+-- the unread subdirectories of each directory on the path from the root to
+-- the directory being read. With 'BreadthFirst', these are the unread
+-- directories at the current depth and the subdirectories found so far at
+-- the next depth.
 --
--- @batched True@ with 'DepthFirst' and without 'reverseSiblings' needs
--- streamly-core 0.4.
+-- For the example tree in 'FindOptions':
+--
+-- * @groupByDirectory True@: 1, 2, 3, 4, 5, 8, 6, 7, 9, the order of
+--   @ls -R@
+-- * @traversal BreadthFirst . groupByDirectory True@:
+--   1, 2, 3, 4, 5, 6, 7, 8, 9
+--
+-- @groupByDirectory True@ with 'DepthFirst' and without 'reverseSiblings'
+-- needs streamly-core 0.4.
 --
 -- Default (without this modifier): False, a subdirectory is read as soon as
 -- it is found, and the rest of its parent directory after it.
-batched :: Bool -> FindOptions -> FindOptions
-batched x cfg = cfg {findBatched = x}
+groupByDirectory :: Bool -> FindOptions -> FindOptions
+groupByDirectory x cfg = cfg {findGroupByDirectory = x}
 
--- | With 'batched', read the subdirectories of a batch in the reverse of the
--- order they were found. Faster than the forward order. For the example
--- tree in 'FindOptions':
+-- | Read the subdirectories of a directory in the reverse of the order they
+-- were found. Faster than the forward order. For the example tree in
+-- 'FindOptions':
 --
--- * @batched True . reverseSiblings True@: 1, 2, 3, 6, 7, 9, 4, 5, 8
--- * @traversal BreadthFirst . batched True . reverseSiblings True@:
+-- * @groupByDirectory True . reverseSiblings True@: 1, 2, 3, 6, 7, 9, 4, 5, 8
+-- * @traversal BreadthFirst . groupByDirectory True . reverseSiblings True@:
 --   1, 2, 3, 6, 7, 4, 5, 8, 9
 --
--- @reverseSiblings True@ with 'BreadthFirst' needs streamly-core 0.4.
+-- Supported only with 'groupByDirectory'. With 'BreadthFirst', needs
+-- streamly-core 0.4.
 --
 -- Default (without this modifier): False, the order they were found.
 reverseSiblings :: Bool -> FindOptions -> FindOptions
@@ -331,7 +341,8 @@ reverseSiblings x cfg = cfg {findReverseSiblings = x}
 -- read, so the output order is not deterministic, unless 'ordered'. With
 -- 'DepthFirst' each worker continues with the directory it found last. With
 -- 'BreadthFirst' the directories found so far are read in turn, so one large
--- subtree does not delay the others. Not implemented with 'batched'.
+-- subtree does not delay the others. Not implemented with
+-- 'groupByDirectory'.
 --
 -- Default (without this modifier): False, one directory is read at a time.
 parallel :: Bool -> FindOptions -> FindOptions
@@ -425,7 +436,9 @@ traversalName opts =
         [ case findTraversal opts of
             DepthFirst -> "DepthFirst"
             BreadthFirst -> "BreadthFirst"
-        , if findBatched opts then "batched" else "interleaved"
+        , if findGroupByDirectory opts
+          then "grouped by directory"
+          else "interleaved"
         , if findReverseSiblings opts then "reverse siblings" else "forward"
         , if not (findParallel opts)
           then "serial"
@@ -471,7 +484,7 @@ iterateWith opts next
 
     where
 
-    batching = (findBatched opts, findReverseSiblings opts)
+    batching = (findGroupByDirectory opts, findReverseSiblings opts)
 
     unsupported _ =
         Stream.fromEffect

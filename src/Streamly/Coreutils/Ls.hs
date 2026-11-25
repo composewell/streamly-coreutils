@@ -138,9 +138,11 @@ traversal t cfg = cfg {lsTraversal = t}
 findTraversal :: Traversal -> FindOptions -> FindOptions
 findTraversal t =
     case t of
-        WideDepthFirstReverse -> Find.batched True . Find.reverseSiblings True
+        WideDepthFirstReverse ->
+            Find.groupByDirectory True . Find.reverseSiblings True
         DepthFirst -> id
-        BreadthFirst -> Find.traversal Find.BreadthFirst . Find.batched True
+        BreadthFirst ->
+            Find.traversal Find.BreadthFirst . Find.groupByDirectory True
 
 -- | Drop the first element of a stream if it is a 'Left'.
 dropLeftHead :: Monad m => Stream m (Either a b) -> Stream m (Either a b)

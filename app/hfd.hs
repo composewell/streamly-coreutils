@@ -29,7 +29,7 @@ import qualified Streamly.FileSystem.Path as Path
 import Streamly.Coreutils.Find
     ( FindOptions
     , Traversal(..)
-    , batched
+    , groupByDirectory
     , findByteChunked
     , followSymlinks
     , maxDepth
@@ -43,7 +43,7 @@ import Streamly.Coreutils.Find
 
 data Config = Config
     { cfgTraversal :: Traversal
-    , cfgBatched :: Bool
+    , cfgGroupByDirectory :: Bool
     , cfgReverseSiblings :: Bool
     , cfgParallel :: Bool
     , cfgOrdered :: Bool
@@ -78,11 +78,13 @@ configParser =
     Config
         <$> traversalParser
         <*> OA.switch
-                (long "batched"
-                    <> help "Read a directory to the end before any other")
+                (long "group-by-directory"
+                    <> help "Output the entries of each directory together")
         <*> OA.switch
                 (long "reverse-siblings"
-                    <> help "With --batched, read subdirectories last first")
+                    <> help
+                        ("With --group-by-directory, read subdirectories"
+                            ++ " last first"))
         <*> OA.switch
                 (long "parallel" <> help "Read directories concurrently")
         <*> OA.switch
@@ -117,7 +119,7 @@ findOptions cfg =
     . ordered (cfgOrdered cfg)
     . parallel (cfgParallel cfg)
     . reverseSiblings (cfgReverseSiblings cfg)
-    . batched (cfgBatched cfg)
+    . groupByDirectory (cfgGroupByDirectory cfg)
     . traversal (cfgTraversal cfg)
 
 main :: IO ()
