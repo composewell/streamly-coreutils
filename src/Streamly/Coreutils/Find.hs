@@ -593,7 +593,7 @@ findEitherIn f roots =
 -- 'Right'. A symbolic link is 'Right' unless it is followed with
 -- 'followSymlinks'.
 --
--- Pass 'id' for the defaults; each modifier documents its own default.
+-- Pass 'id' for defaults; each modifier documents its own default.
 --
 -- Raises an exception if the root (starting point) does not exist or a
 -- directory cannot be read.
@@ -601,9 +601,9 @@ findEither ::
     (FindOptions -> FindOptions) -> Path -> Stream IO (Either Path Path)
 findEither f = findEitherIn f . Stream.fromPure
 
--- | List the root (starting point) and every entry under it, like
--- @find root@. The root is listed as given and each entry is prefixed with
--- it.
+-- | List the root (starting point) and every entry under it, like the GNU
+-- @find root@. The root is emitted as given and each entry is prefixed by the
+-- root.
 --
 -- To print the paths one per line, like @find root@:
 --
@@ -617,7 +617,7 @@ findEither f = findEitherIn f . Stream.fromPure
 -- @Unicode.encodeUtf8 . Unicode.decodeUtf16le@ (from
 -- "Streamly.Unicode.Stream") before the fold to write UTF-8.
 --
--- Pass 'id' for the defaults; each modifier documents its own default.
+-- Pass 'id' for defaults; each modifier documents its own default.
 --
 -- Raises an exception if the root (starting point) does not exist or a
 -- directory cannot be read.
@@ -652,8 +652,7 @@ findEitherChunkedIn f roots =
 -- and a 'Right' chunk all other entries. A symbolic link is in a 'Right' chunk
 -- unless it is followed with 'followSymlinks'. Chunks are never empty.
 --
--- Pass the modifier as 'id' for the defaults; each modifier documents its own
--- default.
+-- Pass 'id' for defaults; each modifier documents its own default.
 --
 -- Raises an exception if the root (starting point) does not exist or a
 -- directory cannot be read.
@@ -664,9 +663,9 @@ findEitherChunked ::
 findEitherChunked f = findEitherChunkedIn f . Stream.fromPure
 
 -- | Like 'find' but output a stream of lists of paths (chunks) rather than a
--- single path, which is faster. A chunk holds either directories only or other
--- entries only; 'findEitherChunked' marks directory chunks as 'Left'. Chunks
--- are never empty.
+-- single path, which is faster. A chunk holds either directories only or
+-- non-directory entries only; 'findEitherChunked' marks directory chunks as
+-- 'Left'. Chunks are never empty.
 --
 -- To print the paths one per line, flatten the chunks first:
 --
@@ -681,7 +680,7 @@ findEitherChunked f = findEitherChunkedIn f . Stream.fromPure
 -- @Unicode.encodeUtf8 . Unicode.decodeUtf16le@ (from
 -- "Streamly.Unicode.Stream") before the fold to write UTF-8.
 --
--- Pass 'id' for the defaults; each modifier documents its own default.
+-- Pass 'id' for defaults; each modifier documents its own default.
 --
 -- Raises an exception if the root (starting point) does not exist or a
 -- directory cannot be read.
@@ -788,19 +787,19 @@ findByteChunkedIn f roots =
 
 -- | Like 'find' but outputs the paths as bytes, each path followed by a
 -- newline, in arrays of up to 32 KB. This is the fastest way to list a tree.
--- A path is not allowed to contain a newline.
+-- The bytes of a path are the bytes the operating system returns, without
+-- any decoding or encoding. A path is not allowed to contain a newline.
 --
--- To fill its buffers, the directory reader reads the subdirectories it
--- finds before returning, so the output is not in the order of the chosen
--- 'traversal'; the traversal schedules only the directories the reader
--- returns unread. With 'minDepth' or 'maxDepth', the output is built from
--- 'findChunked' instead, which is slower.
+-- The root is output first. The order of the other paths is unspecified;
+-- it is neither depth first nor breadth first, whatever the 'traversal'.
+-- With 'minDepth' or 'maxDepth', the paths are output in the 'traversal'
+-- order, but listing is slower.
 --
 -- The arrays can be written out unchanged:
 --
 -- > Stream.fold (Handle.writeChunks stdout) $ findByteChunked id root
 --
--- Pass 'id' for the defaults; each modifier documents its own default.
+-- Pass 'id' for defaults; each modifier documents its own default.
 --
 -- Raises an exception if the root (starting point) does not exist or a
 -- directory cannot be read. Not available on Windows.
