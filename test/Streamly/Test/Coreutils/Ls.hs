@@ -29,7 +29,14 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Streamly.Coreutils.Ls
-    (LsOptions, Traversal(..), ls, recursive, traversal)
+    ( LsOptions
+    , depthFirst
+    , descendLastChildFirst
+    , levelOrder
+    , ls
+    , recursive
+    , wideDepthFirst
+    )
 
 import qualified Streamly.Data.Stream as Stream
 import qualified Streamly.FileSystem.Path as Path
@@ -113,6 +120,23 @@ listsTree f =
         sort (rights xs)
             `shouldBe` sort (map (root </>) fixtureFiles)
 
+-- | A directory's entries are listed first, then its subtrees, each subtree
+-- in one block.
+wideDepthFirstSpec :: (LsOptions -> LsOptions) -> Spec
+wideDepthFirstSpec f = do
+    listsTree f
+
+    it "lists a directory's entries, then its subtrees" $
+        withTempDir $ \root -> do
+            makeFixture root
+            xs <- lsS f root
+            forM_ (withRest xs) $ \(d, rest) -> do
+                -- The subtree of d is one block; its entries come first in
+                -- it.
+                let sub = filter (isUnder d) rest
+                (d, contiguous (isUnder d) rest) `shouldBe` (d, True)
+                (d, prefix (isChildOf d) sub) `shouldBe` (d, True)
+
 main :: IO ()
 main = hspec $ do
     describe "ls id" $ do
@@ -156,29 +180,30 @@ main = hspec $ do
     describe "ls (recursive True)" $ do
         listsTree (recursive True)
 
-        it "uses WideDepthFirstReverse by default" $ withTempDir $ \root -> do
-            makeFixture root
-            xs <- lsS (recursive True) root
-            ys <- lsS (recursive True . traversal WideDepthFirstReverse) root
-            xs `shouldBe` ys
-
-    describe "ls (recursive True . traversal WideDepthFirstReverse)" $ do
-        let f = recursive True . traversal WideDepthFirstReverse
-        listsTree f
-
-        it "lists a directory's entries, then its subtrees" $
+        it "uses descendLastChildFirst True . wideDepthFirst by default" $
             withTempDir $ \root -> do
                 makeFixture root
-                xs <- lsS f root
-                forM_ (withRest xs) $ \(d, rest) -> do
-                    -- The subtree of d is one block; its entries come
-                    -- first in it.
-                    let sub = filter (isUnder d) rest
-                    (d, contiguous (isUnder d) rest) `shouldBe` (d, True)
-                    (d, prefix (isChildOf d) sub) `shouldBe` (d, True)
+                let f =
+                          recursive True
+                        . descendLastChildFirst True
+                        . wideDepthFirst
+                xs <- lsS (recursive True) root
+                ys <- lsS f root
+                xs `shouldBe` ys
 
-    describe "ls (recursive True . traversal DepthFirst)" $ do
-        let f = recursive True . traversal DepthFirst
+    describe
+        ("ls (recursive True . descendLastChildFirst True"
+            ++ " . wideDepthFirst)") $
+        wideDepthFirstSpec
+            (recursive True . descendLastChildFirst True . wideDepthFirst)
+
+#if MIN_VERSION_streamly_core(0,4,0)
+    describe "ls (recursive True . wideDepthFirst)" $
+        wideDepthFirstSpec (recursive True . wideDepthFirst)
+#endif
+
+    describe "ls (recursive True . depthFirst)" $ do
+        let f = recursive True . depthFirst
         listsTree f
 
         it "lists the subtree of a directory right after it" $
@@ -188,8 +213,18 @@ main = hspec $ do
                 forM_ (withRest xs) $ \(d, rest) ->
                     (d, prefix (isUnder d) rest) `shouldBe` (d, True)
 
-    describe "ls (recursive True . traversal BreadthFirst)" $ do
-        let f = recursive True . traversal BreadthFirst
+    -- levelOrder sets descendLastChildFirst to False. The reversed level order
+    -- needs streamly-core 0.4, so this also checks that it is not used.
+    describe "ls (recursive True . levelOrder . descendLastChildFirst True)" $
+        it "lists like levelOrder" $ withTempDir $ \root -> do
+            makeFixture root
+            xs <- lsS
+                (recursive True . levelOrder . descendLastChildFirst True) root
+            ys <- lsS (recursive True . levelOrder) root
+            xs `shouldBe` ys
+
+    describe "ls (recursive True . levelOrder)" $ do
+        let f = recursive True . levelOrder
         listsTree f
 
         it "lists level by level" $ withTempDir $ \root -> do

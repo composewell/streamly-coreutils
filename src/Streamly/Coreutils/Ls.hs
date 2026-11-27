@@ -12,7 +12,7 @@
 --
 -- >> ls id dir                                    -- ls -A dir
 -- >> ls (recursive True) dir                      -- ls -AR dir
--- >> ls (recursive True . traversal BreadthFirst) dir
+-- >> ls (recursive True . levelOrder) dir         -- level by level
 --
 -- Caveats, compared to GNU @ls@:
 --
@@ -32,9 +32,13 @@ module Streamly.Coreutils.Ls
 
     -- * Options
     , LsOptions
-    , Traversal (..)
     , recursive
-    , traversal
+
+    -- ** Traversal order
+    , depthFirst
+    , levelOrder
+    , wideDepthFirst
+    , descendLastChildFirst
     )
 where
 
@@ -52,11 +56,11 @@ import qualified Streamly.Coreutils.Find as Find
 -- = Design notes
 --
 -- * ls is built on findEither and has no traversal code of its own; see
---   design/find.md. Each Ls traversal is a combination of the Find
---   traversal options that gives the same order. Ls keeps its own Traversal
---   type so that its default (WideDepthFirstReverse, like ls -R) and its
---   documentation stay independent of Find, and so that it offers only the
---   orders that suit a listing.
+--   design/find.md. The Ls order modifiers are the Find presets and
+--   descendLastChildFirst, with the same names, applied to the Find options.
+--   Ls does not export the other Find traversal axes, so it offers only the
+--   orders that suit a listing. Its default order differs from that of Find:
+--   descendLastChildFirst True . wideDepthFirst, like ls -R.
 --
 -- * The root symlink is followed (find -H), like GNU ls follows a symlink
 --   given on the command line. A directory root is the first element of
@@ -76,48 +80,38 @@ import qualified Streamly.Coreutils.Find as Find
 -- * We can also have options to follow symlinks and other directory
 --   traversal options.
 
--- | The order in which @ls (recursive True)@ visits a directory tree. For a
--- tree in which directory @1@ contains @2@ and @3@, @2@ contains @4@, @3@
--- contains @5@, @4@ contains @7@ and @5@ contains @6@, with entries listed
--- in that order:
+-- | Options for 'ls'. Modify the defaults with the modifier functions.
 --
--- +-------------------------+---------------------+-----------------------+
--- | Traversal               | Output              | Directories open      |
--- +=========================+=====================+=======================+
--- | 'WideDepthFirstReverse' | 1, 2, 3, 5, 6, 4, 7 | one                   |
--- +-------------------------+---------------------+-----------------------+
--- | 'DepthFirst'            | 1, 2, 4, 7, 3, 5, 6 | one per level of path |
--- +-------------------------+---------------------+-----------------------+
--- | 'BreadthFirst'          | 1, 2, 3, 4, 5, 7, 6 | one                   |
--- +-------------------------+---------------------+-----------------------+
-data Traversal =
-      -- XXX Replace with WideDepthFirst, using wideDfsConcatIterate from
-      -- streamly-core 0.4, which descends in the order listed, like ls -R.
-      WideDepthFirstReverse
-      -- ^ List all entries of a directory, then list each of its
-      -- subdirectories in turn, recursively, the last listed first. Like GNU
-      -- @ls -R@, the entries of a directory are contiguous and so are those
-      -- of a subtree; GNU @ls -R@ descends in sorted order. Holds the
-      -- subdirectories not yet listed along the current path in memory.
-    | DepthFirst
-      -- ^ Pre-order depth first, the order of GNU @find@. Descends into a
-      -- subdirectory as soon as it is listed, keeping the directories on the
-      -- current path open; a very deep tree can exceed the open file limit.
-    | BreadthFirst
-      -- ^ Level by level: all entries at depth one, then all at depth two,
-      -- and so on. Holds the directories of the next level in memory, which
-      -- can be large for a wide tree.
-
--- | Options for 'ls'. Modify the defaults with 'recursive' and 'traversal'.
+-- The order presets ('depthFirst', 'levelOrder', 'wideDepthFirst') and
+-- 'descendLastChildFirst' choose the order of a recursive listing, and have no
+-- effect without @recursive True@. They have the same names and give the
+-- same orders as the options of "Streamly.Coreutils.Find". Each documents
+-- its output order for the following example tree, with the entries of each
+-- directory returned by the operating system in the order shown:
+--
+-- > 1
+-- > |-- 2
+-- > |   `-- 4
+-- > |       `-- 7
+-- > `-- 3
+-- >     `-- 5
+-- >         `-- 6
+--
+-- Default order (without any of these modifiers):
+-- @descendLastChildFirst True . wideDepthFirst@, 1, 2, 3, 5, 6, 4, 7. Like GNU
+-- @ls -R@, the entries of a directory are contiguous and so are those of a
+-- subtree; GNU @ls -R@ descends in sorted order.
 data LsOptions = LsOptions
     { lsRecursive :: Bool
-    , lsTraversal :: Traversal
+    , lsOrder :: FindOptions -> FindOptions
     }
 
+-- XXX Use wideDepthFirst, which descends in the order listed, like ls -R,
+-- once streamly-core 0.4 is the minimum version.
 defaultOptions :: LsOptions
 defaultOptions = LsOptions
     { lsRecursive = False
-    , lsTraversal = WideDepthFirstReverse
+    , lsOrder = Find.descendLastChildFirst True . Find.wideDepthFirst
     }
 
 -- | List the subdirectories recursively, like @ls -R@.
@@ -126,23 +120,57 @@ defaultOptions = LsOptions
 recursive :: Bool -> LsOptions -> LsOptions
 recursive opt cfg = cfg {lsRecursive = opt}
 
--- | The order in which a recursive listing visits the tree. Has no effect
--- without @recursive True@.
---
--- Default (without this modifier): 'WideDepthFirstReverse', which groups
--- entries like GNU @ls -R@.
-traversal :: Traversal -> LsOptions -> LsOptions
-traversal t cfg = cfg {lsTraversal = t}
+-- The order modifiers compose the Find modifiers in the order the Ls
+-- modifiers are applied, so the one applied last takes effect, as in Find.
 
--- | The Find traversal options that give the same order.
-findTraversal :: Traversal -> FindOptions -> FindOptions
-findTraversal t =
-    case t of
-        WideDepthFirstReverse ->
-            Find.groupByDirectory True . Find.descendLastChildFirst True
-        DepthFirst -> id
-        BreadthFirst ->
-            Find.traversal Find.BreadthFirst . Find.groupByDirectory True
+-- | Add Find order modifiers to the options.
+order :: (FindOptions -> FindOptions) -> LsOptions -> LsOptions
+order f cfg = cfg {lsOrder = f . lsOrder cfg}
+
+-- | Pre-order depth first, the order of GNU @find@: descend into a
+-- subdirectory as soon as it is listed. Keeps the directories on the
+-- current path open; a very deep tree can exceed the open file limit. For
+-- the example tree in 'LsOptions': 1, 2, 4, 7, 3, 5, 6.
+--
+-- Default (without this modifier):
+-- @descendLastChildFirst True . wideDepthFirst@.
+depthFirst :: LsOptions -> LsOptions
+depthFirst = order Find.depthFirst
+
+-- | Level by level: all entries at depth one, then all at depth two, and so
+-- on. Holds the directories of the next level in memory, which can be large
+-- for a wide tree. For the example tree in 'LsOptions': 1, 2, 3, 4, 5, 7,
+-- 6.
+--
+-- Default (without this modifier):
+-- @descendLastChildFirst True . wideDepthFirst@.
+levelOrder :: LsOptions -> LsOptions
+levelOrder = order Find.levelOrder
+
+-- | List all entries of a directory, then list each of its subdirectories
+-- in turn, recursively, in the order they were listed. Holds the
+-- subdirectories not yet listed along the current path in memory. For the
+-- example tree in 'LsOptions': 1, 2, 3, 4, 7, 5, 6. Needs streamly-core
+-- 0.4.
+--
+-- Default (without this modifier):
+-- @descendLastChildFirst True . wideDepthFirst@.
+wideDepthFirst :: LsOptions -> LsOptions
+wideDepthFirst = order Find.wideDepthFirst
+
+-- | Descend into the subdirectories of a directory in the reverse of the
+-- order they were listed. The entries of each directory are still output in
+-- the order they were listed. Applies to 'levelOrder' and 'wideDepthFirst',
+-- and is ignored with 'depthFirst'. For the example tree in 'LsOptions':
+--
+-- * @descendLastChildFirst True . wideDepthFirst@: 1, 2, 3, 5, 6, 4, 7
+-- * @descendLastChildFirst True . levelOrder@: 1, 2, 3, 5, 4, 7, 6; needs
+--   streamly-core 0.4
+--
+-- Default (without this modifier): True with the default order. Each order
+-- preset sets it to False.
+descendLastChildFirst :: Bool -> LsOptions -> LsOptions
+descendLastChildFirst x = order (Find.descendLastChildFirst x)
 
 -- | Drop the first element of a stream if it is a 'Left'.
 dropLeftHead :: Monad m => Stream m (Either a b) -> Stream m (Either a b)
@@ -176,8 +204,7 @@ ls f dir = relocateErrors "find" "ls" entries
 
     opts = f defaultOptions
     follow = followRootSymlink True
-    order = findTraversal (lsTraversal opts)
 
     entries
-        | lsRecursive opts = findEither (follow . order) dir
+        | lsRecursive opts = findEither (follow . lsOrder opts) dir
         | otherwise = dropLeftHead (findEither (follow . maxDepth 1) dir)

@@ -22,7 +22,7 @@
 -- >> find (followSymlinks True) dir        -- find -L dir
 -- >> find (followRootSymlink True) dir     -- find -H dir
 -- >> find (parallel id) dir               -- unordered, concurrent traversal
--- >> find (traversal BreadthFirst . groupByDirectory True) dir -- level order
+-- >> find levelOrder dir                   -- breadth first, level by level
 --
 -- Distinguish files and directories:
 --
@@ -72,17 +72,30 @@ module Streamly.Coreutils.Find
 
     -- * Options
     , FindOptions
+
+    -- ** Traversal order
+    , depthFirst
+    , levelOrder
+    , wideDepthFirst
+
+    -- ** Traversal axes
     , Traversal (..)
     , traversal
     , groupByDirectory
     , descendLastChildFirst
+
+    -- ** Concurrency
     , ParallelOptions
     , parallel
     , serial
     , ordered
+
+    -- ** Symbolic links
     , followSymlinks
     , followRootSymlink
     , followNonRootSymlinks
+
+    -- ** Limits
     , minDepth
     , maxDepth
     , maxResults
@@ -263,9 +276,11 @@ defaultParallelOptions = ParallelOptions {parallelOrdered = False}
 -- functions. When two modifiers set the same option, the one applied last,
 -- the leftmost in a composition with @(.)@, takes effect.
 --
--- The traversal options ('traversal', 'groupByDirectory',
--- 'descendLastChildFirst', 'parallel', 'ordered') choose the order in which
--- the tree is visited. A directory is listed before its contents in every
+-- The traversal options choose the order in which the tree is visited. The
+-- presets 'depthFirst', 'levelOrder' and 'wideDepthFirst' give the common
+-- orders. Each preset sets all of 'traversal', 'groupByDirectory' and
+-- 'descendLastChildFirst'; these, together with 'parallel' and 'ordered', can
+-- also be set individually. A directory is listed before its contents in every
 -- order. Each traversal option documents its output order for the
 -- following example tree, with the entries of each directory returned by
 -- the operating system in the order shown:
@@ -377,6 +392,81 @@ groupByDirectory x cfg = cfg {findGroupByDirectory = x}
 -- Default (without this modifier): False, the order they were found.
 descendLastChildFirst :: Bool -> FindOptions -> FindOptions
 descendLastChildFirst x cfg = cfg {findDescendLastChildFirst = x}
+
+-- A preset sets every axis of the serial order, so that its output does not
+-- depend on the options set before it. When an axis is added, each preset
+-- sets it to its default, so that the output of a preset does not change.
+-- The presets do not set the concurrency options.
+
+-- | Depth first, entries of different directories interleaved, the order
+-- of GNU @find@. For the example tree in 'FindOptions':
+-- 1, 2, 4, 8, 5, 3, 6, 9, 7.
+--
+-- Definition:
+--
+-- >>> :{
+-- depthFirst =
+--       traversal DepthFirst
+--     . groupByDirectory False
+--     . descendLastChildFirst False
+-- :}
+--
+-- Use it to reset the traversal order of options received from elsewhere.
+-- Works with 'parallel', with and without 'ordered'.
+--
+-- Default (without this modifier): this order.
+depthFirst :: FindOptions -> FindOptions
+depthFirst =
+      traversal DepthFirst
+    . groupByDirectory False
+    . descendLastChildFirst False
+
+-- | Breadth first, level by level: every entry at depth @d@ is output before
+-- any entry at depth @d + 1@. For the example tree in 'FindOptions':
+-- 1, 2, 3, 4, 5, 6, 7, 8, 9.
+--
+-- Definition:
+--
+-- >>> :{
+-- levelOrder =
+--       traversal BreadthFirst
+--     . groupByDirectory True
+--     . descendLastChildFirst False
+-- :}
+--
+-- @descendLastChildFirst True . levelOrder@ is faster and is still level by
+-- level: 1, 2, 3, 6, 7, 4, 5, 8, 9; it needs streamly-core 0.4. Not
+-- implemented with 'parallel'.
+--
+-- Default (without this modifier): 'depthFirst'.
+levelOrder :: FindOptions -> FindOptions
+levelOrder =
+      traversal BreadthFirst
+    . groupByDirectory True
+    . descendLastChildFirst False
+
+-- | Depth first, the entries of each directory output together, the order
+-- of GNU @ls -R@ without sorting. For the example tree in 'FindOptions':
+-- 1, 2, 3, 4, 5, 8, 6, 7, 9. Needs streamly-core 0.4.
+--
+-- Definition:
+--
+-- >>> :{
+-- wideDepthFirst =
+--       traversal DepthFirst
+--     . groupByDirectory True
+--     . descendLastChildFirst False
+-- :}
+--
+-- @descendLastChildFirst True . wideDepthFirst@ is faster: 1, 2, 3, 6, 7, 9,
+-- 4, 5, 8. Not implemented with 'parallel'.
+--
+-- Default (without this modifier): 'depthFirst'.
+wideDepthFirst :: FindOptions -> FindOptions
+wideDepthFirst =
+      traversal DepthFirst
+    . groupByDirectory True
+    . descendLastChildFirst False
 
 -- | Read directories concurrently. Entries are output as soon as they are
 -- read, so the output order is not deterministic, unless 'ordered'. With
@@ -957,10 +1047,10 @@ findByteChunkedIn f roots =
 -- The root is output first. The order of the other paths is unspecified.
 -- 'minDepth' and 'maxDepth' apply; with either of them listing is slower.
 --
--- 'traversal', 'groupByDirectory' and 'descendLastChildFirst' are hints: no
--- combination of them raises an exception. They are currently ignored. A
--- later version may use them to choose the order where it can; the order
--- stays unspecified.
+-- 'traversal', 'groupByDirectory' and 'descendLastChildFirst', and the presets
+-- that set them, are hints: no combination of them raises an exception. They
+-- are currently ignored. A later version may use them to choose the order
+-- where it can; the order stays unspecified.
 --
 -- The arrays can be written out unchanged:
 --

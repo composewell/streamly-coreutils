@@ -40,12 +40,14 @@ import Data.Char (chr)
 import Streamly.Coreutils.Find
     ( FindOptions
     , Traversal(..)
+    , depthFirst
     , descendLastChildFirst
     , groupByDirectory
     , find
     , findChunked
     , findEither
     , findEitherChunked
+    , levelOrder
     , maxDepth
     , maxResults
     , minDepth
@@ -53,6 +55,7 @@ import Streamly.Coreutils.Find
     , parallel
     , serial
     , traversal
+    , wideDepthFirst
 #if !defined(CABAL_OS_WINDOWS)
     , findByteChunked
     , followNonRootSymlinks
@@ -279,6 +282,38 @@ traversals =
           ++ " . serial . parallel id"
       , Just isBfs
       )
+    -- The presets set every axis of the serial order, so the options
+    -- applied before a preset do not change its order.
+    , ( depthFirst . traversal BreadthFirst . groupByDirectory True
+          . descendLastChildFirst True
+      , "depthFirst . traversal BreadthFirst . groupByDirectory True"
+          ++ " . descendLastChildFirst True"
+      , Just isDfs
+      )
+    , ( parallel (ordered True) . depthFirst
+      , "parallel (ordered True) . depthFirst"
+      , Just isDfs
+      )
+    , (levelOrder, "levelOrder", Just isBfs)
+    , ( levelOrder . groupByDirectory False . descendLastChildFirst True
+      , "levelOrder . groupByDirectory False . descendLastChildFirst True"
+      , Just isBfs
+      )
+    , ( descendLastChildFirst True . wideDepthFirst
+      , "descendLastChildFirst True . wideDepthFirst"
+      , Just isWideDfs
+      )
+#if MIN_VERSION_streamly_core(0,4,0)
+    , ( descendLastChildFirst True . levelOrder
+      , "descendLastChildFirst True . levelOrder"
+      , Just isBfs
+      )
+    , (wideDepthFirst, "wideDepthFirst", Just isWideDfs)
+    , ( wideDepthFirst . traversal BreadthFirst . descendLastChildFirst True
+      , "wideDepthFirst . traversal BreadthFirst . descendLastChildFirst True"
+      , Just isWideDfs
+      )
+#endif
     ]
 
 traversalSpec :: (Options, String, Maybe Order) -> Spec
@@ -333,6 +368,8 @@ unsupported =
     , ( traversal BreadthFirst . parallel id . parallel (ordered True)
       , "traversal BreadthFirst . parallel id . parallel (ordered True)"
       )
+    , (parallel id . levelOrder, "parallel id . levelOrder")
+    , (parallel id . wideDepthFirst, "parallel id . wideDepthFirst")
     ]
 
 -- | findByteChunked ignores the traversal options, so it is tested
