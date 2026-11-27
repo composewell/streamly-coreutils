@@ -428,6 +428,8 @@ depthSpec =
                         `shouldThrow` isDoesNotExistError
             it "negative depths are 0" $
                 check (minDepth (-1) . maxDepth (-1)) 0 0
+            it "maxDepth maxBound . maxDepth 1 lists every depth" $
+                check (maxDepth maxBound . maxDepth 1) 0 maxBound
             it "with parallel id" $
                 check (minDepth 1 . maxDepth 2 . parallel id) 1 2
 
@@ -446,6 +448,13 @@ maxResultsSpec =
                     forM_ [1, 3, 7, length xs, length xs + 5] $ \n ->
                         run (maxResults n) root
                             `shouldReturn` take n xs
+
+            it "maxResults maxBound . maxResults 1 lists every path" $
+                withTempDir $ \root -> do
+                    makeFixture root
+                    xs <- run id root
+                    run (maxResults maxBound . maxResults 1) root
+                        `shouldReturn` xs
 
             it "with a depth limit" $ withTempDir $ \root -> do
                 makeFixture root

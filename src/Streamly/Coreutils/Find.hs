@@ -558,10 +558,21 @@ followNonRootSymlinks x cfg = cfg {findFollowNonRootSymlinks = x}
 followSymlinks :: Bool -> FindOptions -> FindOptions
 followSymlinks x = followRootSymlink x . followNonRootSymlinks x
 
+-- maxBound is stored as no limit, so that it is the same as the default; with
+-- a depth limit findByteChunked takes a slower path.
+
+-- | A limit of @n@, 'Nothing' for 'maxBound'. A negative @n@ is 0.
+limit :: Int -> Maybe Int
+limit n
+    | n == maxBound = Nothing
+    | otherwise = Just (max 0 n)
+
 -- | Do not output entries at depths less than @n@, like @find -mindepth n@.
 -- The root (starting point) is at depth 0 and the entries in it at depth 1.
--- Directories at smaller depths are still read. A negative @n@ is treated as
--- 0.
+-- Directories at smaller depths are still read.
+--
+-- A negative @n@ is treated as 0, as 'take' treats a negative count. GNU
+-- @find@ reports an error for a negative @-mindepth@.
 --
 -- If @n@ is greater than the 'maxDepth', the output is empty and no
 -- directory is read. An exception is still raised if the root does not
@@ -573,18 +584,23 @@ minDepth n cfg = cfg {findMinDepth = max 0 n}
 
 -- | Do not descend more than depth @n@, like @find -maxdepth n@. The root
 -- (starting point) is at depth 0, so @maxDepth 0@ lists only the root and
--- @maxDepth 1@ lists the root and its entries. A negative @n@ is treated as
--- 0.
+-- @maxDepth 1@ lists the root and its entries. @maxDepth maxBound@ sets no
+-- limit, the default, e.g. to undo a 'maxDepth' applied earlier.
+--
+-- A negative @n@ is treated as 0, as 'take' treats a negative count. GNU
+-- @find@ reports an error for a negative @-maxdepth@.
 --
 -- Default (without this modifier): no limit.
 maxDepth :: Int -> FindOptions -> FindOptions
-maxDepth n cfg = cfg {findMaxDepth = Just (max 0 n)}
+maxDepth n cfg = cfg {findMaxDepth = limit n}
 
--- | Stop after @n@ paths have been output. A negative @n@ is treated as 0.
+-- | Stop after @n@ paths have been output. @maxResults maxBound@ sets no
+-- limit, the default, e.g. to undo a 'maxResults' applied earlier. A
+-- negative @n@ is treated as 0, as 'take' treats a negative count.
 --
 -- Default (without this modifier): no limit.
 maxResults :: Int -> FindOptions -> FindOptions
-maxResults n cfg = cfg {findMaxResults = Just (max 0 n)}
+maxResults n cfg = cfg {findMaxResults = limit n}
 
 -------------------------------------------------------------------------------
 -- Traversal
