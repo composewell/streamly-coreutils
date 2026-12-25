@@ -201,8 +201,9 @@ jobs:
             #pack_options: >-
               #CABAL_PROJECT=cabal.project.d/master
 
+          # ubuntu-26.04 has no gold linker, this GHC links with gold.
           - name: ci
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             command: cabal
             ghc_version: 9.6.3
             # WARNING! cannot use # comments inside pack_options.
@@ -210,16 +211,18 @@ jobs:
               #CABAL_PROJECT=cabal.project.d/master
 
           # haddock fails with fusion-plugin
+          # ubuntu-26.04 has no gold linker, this GHC links with gold.
           - name: ci
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             command: cabal
             ghc_version: 9.4.7
             pack_options: >-
               DISABLE_DOCS=y
 
           # haddock fails with fusion-plugin
+          # ubuntu-26.04 has no gold linker, this GHC links with gold.
           - name: ci
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             command: cabal
             ghc_version: 9.2.8
             pack_options: >-
@@ -233,17 +236,18 @@ jobs:
               DISABLE_DOCS="y"
             #CABAL_PROJECT=cabal.project.d/master
 
+          # packcheck installs this GHC with ghcup. The GHC installed on
+          # windows-latest is not used because its version changes with
+          # the runner image.
           - name: ci
             runner: windows-latest
             command: cabal
-            ghc_version: 9.14.1
+            ghc_version: 9.12.4
             # On Windows, DISABLE_SDIST_BUILD is useful for (1) avoiding
             # path length restriction, (2) avoid installing autoreconf
             # for configure builds.
             # WARNING! cannot use # comments inside pack_options.
             pack_options: >-
-              GHC_PATH=/c/ghcup/bin/ghc
-              CABAL_PATH=/c/ghcup/bin/cabal
               CABAL_PROJECT=cabal.project.d/master-Werror
               DISABLE_SDIST_BUILD=y
               DISABLE_SDIST_PROJECT_CHECK=y
