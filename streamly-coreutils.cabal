@@ -73,12 +73,13 @@ source-repository head
     type: git
     location: https://github.com/composewell/streamly-coreutils
 
--- Keep default False, haddock fails with it in some cases, not sure if hackage
--- haddock will work correctly.
+-- Keep default False. Haddock fails with it in some cases, and the plugin
+-- does not build with every GHC version, e.g. fusion-plugin 0.2.8 does not
+-- build with GHC 9.14.2.
 flag fusion-plugin
   description: Use fusion plugin for best performance
   manual: True
-  default: True
+  default: False
 
 flag hfd
   description: Build the hfd executable, a parallel find

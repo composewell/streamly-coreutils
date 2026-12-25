@@ -110,7 +110,8 @@ output to `/dev/null`. Symbolic links are not followed. The machine has
 | `hfd --parallel .` | concurrent | 0.34 s |
 
 `hfd` is a small command line driver for `Streamly.Coreutils.Find`,
-included in this package. Build it with `cabal build -f hfd hfd`.
+included in this package. Build it with
+`cabal build -f hfd -f fusion-plugin hfd`.
 
 `find` takes one modifier per traversal choice: `traversal`
 (`DepthFirst`, the GNU `find` order and the default, or `BreadthFirst`),
